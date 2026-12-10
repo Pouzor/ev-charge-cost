@@ -13,3 +13,39 @@ reset_totals:
       selector:
         config_entry:
           integration: ev_charge_cost
+
+add_charge:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: ev_charge_cost
+    start:
+      required: true
+      selector:
+        datetime:
+    cost:
+      required: true
+      selector:
+        number:
+          min: 0
+          step: 0.01
+          mode: box
+    duration:
+      selector:
+        duration:
+    energy_kwh:
+      selector:
+        number:
+          min: 0
+          step: 0.01
+          mode: box
+          unit_of_measurement: kWh
+    odometer_km:
+      selector:
+        number:
+          min: 0
+          step: 1
+          mode: box
+          unit_of_measurement: km

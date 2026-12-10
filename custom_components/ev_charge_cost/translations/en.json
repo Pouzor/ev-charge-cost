@@ -67,6 +67,13 @@
     "step": {
       "init": {
         "title": "EV Charge Cost options",
+        "menu_options": {
+          "settings": "Settings",
+          "manual_charge": "Add a manual charge"
+        }
+      },
+      "settings": {
+        "title": "EV Charge Cost options",
         "data": {
           "power_entity": "Power sensor",
           "energy_entity": "Energy meter (optional)",
@@ -84,6 +91,21 @@
           "start_delay_s": "Power must stay above the threshold this long to start a session.",
           "stop_delay_s": "Power must stay below the threshold this long to end a session.",
           "min_energy_kwh": "Shorter sessions are discarded."
+        }
+      },
+      "manual_charge": {
+        "title": "Manual charge",
+        "description": "Record a charge done elsewhere (public charger). Its cost and the session count are added to the totals, not its energy.",
+        "data": {
+          "start": "Start date and time",
+          "cost": "Cost paid",
+          "duration": "Duration (optional)",
+          "energy_kwh": "Energy (optional)",
+          "odometer_km": "Odometer (optional)"
+        },
+        "data_description": {
+          "energy_kwh": "Leave empty to estimate it: km driven since the previous charge × average consumption of the recent charges.",
+          "odometer_km": "Leave empty to read it from the odometer sensor history at the end of the charge."
         }
       },
       "price": {
@@ -112,7 +134,16 @@
       }
     },
     "error": {
-      "unsupported_price_unit": "Unsupported unit: use {currency}/kWh, cents/kWh or {currency}/MWh."
+      "unsupported_price_unit": "Unsupported unit: use {currency}/kWh, cents/kWh or {currency}/MWh.",
+      "invalid_date": "The date must be in the past (and the end after the start).",
+      "overlaps_session": "The charge overlaps the session in progress.",
+      "duplicate_session": "A session already starts at this date.",
+      "invalid_value": "The cost must be positive and the energy above 0.",
+      "energy_unknown": "Cannot estimate the energy (unknown odometer or consumption history): enter it."
+    },
+    "abort": {
+      "charge_added": "Charge added: {energy} kWh, {cost} {currency}, {distance} km.",
+      "not_loaded": "The charge point is not loaded."
     }
   },
   "selector": {
@@ -196,6 +227,36 @@
           "description": "Charge point whose totals to reset."
         }
       }
+    },
+    "add_charge": {
+      "name": "Add charge",
+      "description": "Records a charge done elsewhere from its cost; the energy and distance are estimated from the history when not given.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Charge point",
+          "description": "Charge point the charge belongs to."
+        },
+        "start": {
+          "name": "Start date and time",
+          "description": "Start of the charge (local time)."
+        },
+        "cost": {
+          "name": "Cost paid",
+          "description": "Amount paid, in the Home Assistant currency."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "Duration of the charge."
+        },
+        "energy_kwh": {
+          "name": "Energy",
+          "description": "Leave empty to estimate it: km driven since the previous charge × average consumption of the recent charges."
+        },
+        "odometer_km": {
+          "name": "Odometer",
+          "description": "Leave empty to read it from the odometer sensor history at the end of the charge."
+        }
+      }
     }
   },
   "exceptions": {
@@ -204,6 +265,21 @@
     },
     "entry_not_loaded": {
       "message": "Charge point {name} is not loaded."
+    },
+    "invalid_date": {
+      "message": "The date must be in the past (and the end after the start)."
+    },
+    "overlaps_session": {
+      "message": "The charge overlaps the session in progress."
+    },
+    "duplicate_session": {
+      "message": "A session already starts at this date."
+    },
+    "invalid_value": {
+      "message": "The cost must be positive and the energy above 0."
+    },
+    "energy_unknown": {
+      "message": "Cannot estimate the energy (unknown odometer or consumption history): enter it."
     }
   }
 }

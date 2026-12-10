@@ -125,7 +125,11 @@ async def test_options_flow_switches_to_fixed_and_clears_meter(
     await hass.async_block_till_done()
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["step_id"] == "init"
+    assert result["type"] is FlowResultType.MENU
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "settings"}
+    )
+    assert result["step_id"] == "settings"
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {CONF_POWER_ENTITY: POWER, **DETECTION, CONF_THRESHOLD_W: 500},

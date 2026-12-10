@@ -82,6 +82,9 @@ class ChargeSession:
     # the previous kept session: the energy charged here replenishes it.
     odometer_km: float | None = None
     distance_km: float | None = None
+    # Entered by hand (charge elsewhere): not measured at the outlet.
+    manual: bool = False
+    energy_estimated: bool = False
 
     @classmethod
     def begin(cls, start: datetime, price: float | None) -> ChargeSession:
@@ -94,6 +97,28 @@ class ChargeSession:
             km - reference_km
             if reference_km is not None and km >= reference_km
             else None
+        )
+
+    @classmethod
+    def entered(
+        cls,
+        start: datetime,
+        end: datetime,
+        cost: float,
+        energy_kwh: float,
+        *,
+        energy_estimated: bool = False,
+    ) -> ChargeSession:
+        """A manual session: one tranche whose price gives the paid cost."""
+        tranche = Tranche(
+            start=start, end=end, price=cost / energy_kwh, energy_kwh=energy_kwh
+        )
+        return cls(
+            start=start,
+            end=end,
+            tranches=[tranche],
+            manual=True,
+            energy_estimated=energy_estimated,
         )
 
     def _per_100km(self, value: float) -> float | None:
@@ -161,6 +186,11 @@ class ChargeSession:
             "cost": round(self.cost, 2),
             "avg_price": round(avg, 4) if avg is not None else None,
             "price_estimated": self.price_estimated,
+            **(
+                {"manual": True, "energy_estimated": self.energy_estimated}
+                if self.manual
+                else {}
+            ),
             **(self.distance_summary() if self.odometer_km is not None else {}),
             "tranches": [
                 {
@@ -195,6 +225,8 @@ class ChargeSession:
             "tranches": [t.as_dict() for t in self.tranches],
             "odometer_km": self.odometer_km,
             "distance_km": self.distance_km,
+            "manual": self.manual,
+            "energy_estimated": self.energy_estimated,
         }
 
     @classmethod
@@ -207,6 +239,8 @@ class ChargeSession:
             # Absent from sessions stored before the odometer was supported.
             odometer_km=data.get("odometer_km"),
             distance_km=data.get("distance_km"),
+            manual=data.get("manual", False),
+            energy_estimated=data.get("energy_estimated", False),
         )
 
 
@@ -222,6 +256,32 @@ class Totals:
 
 
 Outcome = tuple[SessionEvent, ChargeSession]
+
+# Recent sessions averaged to estimate the energy of a manual charge.
+CONSUMPTION_SESSIONS = 10
+
+
+def average_consumption(
+    sessions: list[ChargeSession], limit: int = CONSUMPTION_SESSIONS
+) -> float | None:
+    """kWh/100 km over the last ``limit`` sessions with a measured energy."""
+    usable = [
+        s
+        for s in sessions
+        if not s.energy_estimated and s.distance_km is not None and s.distance_km > 0
+    ][-limit:]
+    distance = sum(s.distance_km or 0 for s in usable)
+    if not usable:
+        return None
+    return sum(s.energy_kwh for s in usable) / distance * 100
+
+
+class ManualEntryError(ValueError):
+    """A manual charge that cannot be recorded; ``code`` is a translation key."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class SessionMachine:
@@ -367,6 +427,81 @@ class SessionMachine:
 
     def reset_totals(self, now: datetime) -> None:
         self.totals = Totals(last_reset=now)
+
+    def add_manual(
+        self,
+        history: list[ChargeSession],
+        now: datetime,
+        *,
+        start: datetime,
+        end: datetime,
+        cost: float,
+        energy_kwh: float | None = None,
+        odometer_km: float | None = None,
+    ) -> tuple[list[ChargeSession], ChargeSession]:
+        """Record a charge done elsewhere, inserted chronologically in ``history``.
+
+        Its distance is measured from the previous session, and the session
+        following it is re-measured from it. Without ``energy_kwh``, the energy
+        is estimated as distance * average consumption of the history. The cost
+        and count are added to the totals, not the energy: it was not drawn
+        from the outlet. Returns the new history and the session.
+        """
+        if start > now or end < start:
+            raise ManualEntryError("invalid_date")
+        if self.session is not None and end >= self.session.start:
+            raise ManualEntryError("overlaps_session")
+        if any(s.start == start for s in history):
+            raise ManualEntryError("duplicate_session")
+        if cost < 0 or (energy_kwh is not None and energy_kwh <= 0):
+            raise ManualEntryError("invalid_value")
+
+        index = sum(1 for s in history if s.start < start)
+        previous = history[index - 1] if index else None
+        reference = previous.odometer_km if previous else None
+        distance = (
+            odometer_km - reference
+            if odometer_km is not None
+            and reference is not None
+            and odometer_km >= reference
+            else None
+        )
+        estimated = energy_kwh is None
+        if energy_kwh is None:
+            consumption = average_consumption(history[:index])
+            if not distance or consumption is None:
+                raise ManualEntryError("energy_unknown")
+            energy_kwh = distance * consumption / 100
+
+        session = ChargeSession.entered(
+            start, end, cost, energy_kwh, energy_estimated=estimated
+        )
+        if odometer_km is not None:
+            session.set_odometer(odometer_km, reference)
+
+        following = history[index] if index < len(history) else None
+        if following is not None:
+            self._remeasure(following, session.odometer_km)
+        elif self.last_session is None or self.last_session.start < start:
+            # The latest kept charge: the reference for the next session.
+            self.last_session = session
+            self._reference_km = session.odometer_km
+            if self.session is not None and self.session.odometer_km is not None:
+                self.session.set_odometer(self.session.odometer_km, odometer_km)
+
+        self.totals.cost += session.cost
+        self.totals.count += 1
+        return [*history[:index], session, *history[index:]], session
+
+    def _remeasure(self, session: ChargeSession, reference_km: float | None) -> None:
+        """Measure the distance of a stored session from a new reference."""
+        targets = [session]
+        if self.last_session is not None and self.last_session.start == session.start:
+            # Restored from another store: a distinct object.
+            targets.append(self.last_session)
+        for target in targets:
+            if target.odometer_km is not None:
+                target.set_odometer(target.odometer_km, reference_km)
 
     def _add_energy(self, kwh: float) -> None:
         if self.session is None or kwh <= 0:

@@ -44,6 +44,22 @@ Each charge in the history calendar, with its price tranches:
 
 All settings can be changed later from the integration options.
 
+## Manual charges
+
+Charges done elsewhere (public chargers) are not seen by the outlet sensor.
+Record them from the integration options (**Configure → Add a manual charge**)
+or with the `ev_charge_cost.add_charge` service: give the **start date/time**
+and the **cost paid**; the rest is filled in from the history:
+
+- the **odometer** is read from the odometer sensor history at the end of the
+  charge, giving the distance since the previous charge;
+- the **energy** is estimated as that distance × the average consumption of
+  the last 10 measured charges (or enter it, e.g. from the charger receipt).
+
+The charge is inserted in date order (the next charge's distance is then
+measured from it), appears in the calendar with ✍️, and adds its cost and one
+session to the totals — not its energy, which was not drawn from the outlet.
+
 ## Entities
 
 Per charge point: a `charging` binary sensor, the energy / cost / duration of
@@ -57,7 +73,8 @@ price tranches).
 
 `ev_charge_cost_charge_started`, `ev_charge_cost_charge_ended` (duration,
 energy, cost, price tranches; distance, kWh/100 km and cost per 100 km with an
-odometer) and `ev_charge_cost_charge_discarded`. They also
+odometer), `ev_charge_cost_charge_discarded` and
+`ev_charge_cost_charge_added` (manual charge). They also
 show up in the logbook.
 
 Example — notify when a charge ends:
@@ -91,6 +108,8 @@ It can also be imported directly:
 
 - `ev_charge_cost.stop_session` — ends the session in progress now.
 - `ev_charge_cost.reset_totals` — resets the totals and the session count.
+- `ev_charge_cost.add_charge` — records a charge done elsewhere (see
+  [Manual charges](#manual-charges)); returns the recorded session.
 
 ## Development
 

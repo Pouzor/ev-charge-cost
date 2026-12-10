@@ -64,12 +64,21 @@ class ChargeHistoryCalendar(EvChargeCostEntity, CalendarEntity):
         # minute ahead, pushed forward by the tracker tick.
         end = session.end or now + timedelta(minutes=1)
         end = max(end, session.start + timedelta(seconds=1))
-        lines = [f"Duration: {format_duration(duration.total_seconds())}"]
+        lines = []
+        if session.manual:
+            lines.append("Manual entry (charged elsewhere)")
+            if session.energy_estimated:
+                lines.append("Energy estimated from the distance driven")
+        if duration or not session.manual:
+            lines.append(f"Duration: {format_duration(duration.total_seconds())}")
         if (avg := session.avg_price) is not None:
             lines.append(f"Average price: {avg:.4f} {symbol}/kWh")
         if session.price_estimated:
             lines.append("Price estimated (price entity was unavailable)")
-        summary = f"⚡ {session.energy_kwh:.2f} kWh · {session.cost:.2f} {symbol}"
+        icon = "✍️" if session.manual else "⚡"
+        approx = "~" if session.energy_estimated else ""
+        energy = f"{approx}{session.energy_kwh:.2f} kWh"
+        summary = f"{icon} {energy} · {session.cost:.2f} {symbol}"
         if (distance := session.distance_km) is not None:
             summary += f" · {distance:.0f} km"
             lines.append(f"Distance since previous charge: {distance:.0f} km")
@@ -77,7 +86,8 @@ class ChargeHistoryCalendar(EvChargeCostEntity, CalendarEntity):
             lines.append(f"Consumption: {kwh_100:.1f} kWh/100 km")
         if (cost_100 := session.cost_per_100km) is not None:
             lines.append(f"Cost: {cost_100:.2f} {symbol}/100 km")
-        for tranche in session.tranches:
+        # A manual session has a single tranche giving its average price.
+        for tranche in [] if session.manual else session.tranches:
             to = dt_util.as_local(tranche.end or now).strftime("%H:%M")
             price = "?" if tranche.price is None else f"{tranche.price:.4f}"
             # Short enough to fit on one line of the event dialog.

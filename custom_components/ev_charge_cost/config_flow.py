@@ -19,9 +19,16 @@ from homeassistant.const import (
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import selector
+from homeassistant.util import dt as dt_util
 
 from .const import (
+    ATTR_COST,
+    ATTR_DURATION,
+    ATTR_ENERGY_KWH,
+    ATTR_ODOMETER_KM,
+    ATTR_START,
     CONF_ENERGY_ENTITY,
     CONF_MIN_ENERGY_KWH,
     CONF_ODOMETER_ENTITY,
@@ -41,7 +48,8 @@ from .const import (
     PRICE_MODE_ENTITY,
     PRICE_MODE_FIXED,
 )
-from .units import currency_symbol, price_per_kwh
+from .session import ManualEntryError
+from .units import currency_symbol, local_datetime, price_per_kwh
 
 
 def _number(
@@ -225,6 +233,69 @@ class EvChargeCostOptionsFlow(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        return self.async_show_menu(
+            step_id="init", menu_options=["settings", "manual_charge"]
+        )
+
+    async def async_step_manual_charge(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Record a charge done elsewhere, without touching the options."""
+        tracker = getattr(self.config_entry, "runtime_data", None)
+        if tracker is None:
+            return self.async_abort(reason="not_loaded")
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            duration = user_input.get(ATTR_DURATION)
+            try:
+                session = await tracker.async_add_manual(
+                    local_datetime(
+                        dt_util.parse_datetime(user_input[ATTR_START]),
+                        dt_util.get_default_time_zone(),
+                    ),
+                    float(user_input[ATTR_COST]),
+                    duration=cv.time_period(duration) if duration else None,
+                    energy_kwh=user_input.get(ATTR_ENERGY_KWH),
+                    odometer_km=user_input.get(ATTR_ODOMETER_KM),
+                )
+            except ManualEntryError as err:
+                errors["base"] = err.code
+            else:
+                return self.async_abort(
+                    reason="charge_added",
+                    description_placeholders={
+                        "energy": f"{session.energy_kwh:.2f}",
+                        "cost": f"{session.cost:.2f}",
+                        "currency": currency_symbol(self.hass.config.currency),
+                        "distance": (
+                            f"{session.distance_km:.0f}"
+                            if session.distance_km is not None
+                            else "?"
+                        ),
+                    },
+                )
+        schema = vol.Schema(
+            {
+                vol.Required(ATTR_START): selector.DateTimeSelector(),
+                vol.Required(ATTR_COST): _number(
+                    0, 10000, 0.01, currency_symbol(self.hass.config.currency)
+                ),
+                vol.Optional(ATTR_DURATION): selector.DurationSelector(),
+                vol.Optional(ATTR_ENERGY_KWH): _number(
+                    0.01, 1000, 0.01, UnitOfEnergy.KILO_WATT_HOUR
+                ),
+                vol.Optional(ATTR_ODOMETER_KM): _number(0, 10000000, 1, "km"),
+            }
+        )
+        return self.async_show_form(
+            step_id="manual_charge",
+            data_schema=self.add_suggested_values_to_schema(schema, user_input or {}),
+            errors=errors,
+        )
+
+    async def async_step_settings(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
         if user_input is not None:
             self._options.update(user_input)
             # Store the keys explicitly so clearing a field overrides entry.data.
@@ -234,7 +305,7 @@ class EvChargeCostOptionsFlow(OptionsFlow):
 
         schema = _sources_schema().extend(DETECTION_SCHEMA.schema)
         return self.async_show_form(
-            step_id="init",
+            step_id="settings",
             data_schema=self.add_suggested_values_to_schema(schema, self._current),
         )
 

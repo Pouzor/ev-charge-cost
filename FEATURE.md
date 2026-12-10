@@ -64,7 +64,9 @@ All prices and costs use the **currency configured in Home Assistant**
   entity with any other unit is rejected by the flow.
 
 Every setting can be changed later through the **options flow** without
-removing the integration.
+removing the integration. The options flow opens on a menu: **Settings** (the
+steps above) or **Add a manual charge** (§9bis), which leaves the options
+untouched.
 
 ## 3. Session detection (state machine)
 
@@ -165,7 +167,7 @@ it starts (past sessions are never rewritten).
 | `sensor.<name>_last_session_distance` | km | Distance driven before the last session (odometer only) |
 | `sensor.<name>_last_session_consumption` | kWh/100 km, `measurement` | Energy of the last session per 100 km (odometer only) |
 | `sensor.<name>_last_session_cost_per_100_km` | <currency>/100 km, `measurement` | Cost of the last session per 100 km (odometer only) |
-| `calendar.<name>_charge_history` | calendar | One event per completed session (summary `⚡ kWh · cost[ · km]`, description with duration, average price, distance, kWh/100 km, cost/100 km and tranches); `on` with the session in progress while charging |
+| `calendar.<name>_charge_history` | calendar | One event per completed session (summary `⚡ kWh · cost[ · km]`, `✍️ [~]kWh · cost[ · km]` for a manual charge, `~` when its energy is estimated; description with duration, average price, distance, kWh/100 km, cost/100 km and tranches); `on` with the session in progress while charging |
 | `sensor.<name>_current_price` | <currency>/kWh (diagnostic) | Price currently applied (fixed or entity) |
 
 All entities belong to one service device named after the charge point.
@@ -211,6 +213,11 @@ tranches:
 ### `ev_charge_cost_charge_discarded`
 Same fields as `ended`, fired when the energy is below the minimum.
 
+### `ev_charge_cost_charge_added`
+Same fields as `ended`, plus `manual: true` and `energy_estimated`, fired when
+a manual charge is recorded (§9bis). `ended` is not fired for it, so
+end-of-charge notifications stay quiet.
+
 The events are also described for the **logbook** (`logbook.py`), in English
 or French depending on the Home Assistant language, linked to the `charging`
 binary sensor.
@@ -237,7 +244,47 @@ binary sensor.
 | `ev_charge_cost.stop_session` | Ends the session in progress now (finalization + `ended` event) |
 | `ev_charge_cost.reset_totals` | Resets the totals and the session counter |
 
-Both take a `config_entry_id` field (charge point selector).
+| `ev_charge_cost.add_charge` | Records a manual charge (§9bis); returns the recorded session |
+
+All take a `config_entry_id` field (charge point selector).
+
+## 9bis. Manual charges
+
+Charges done elsewhere (public chargers) are not seen by the outlet sensor and
+make the consumption of the next charge underestimated (§5bis). They can be
+entered by hand, from the options flow or the `add_charge` service:
+
+| Field | Required | Default |
+|---|---|---|
+| Start (date/time, HA time zone when naive) | yes | — |
+| Cost paid (HA currency) | yes | — |
+| Duration | no | 0 |
+| Energy (kWh) | no | estimated |
+| Odometer (km) | no | read from the recorder |
+
+- **Odometer**: last valid state of the odometer entity at the end of the
+  charge, from the recorder history (up to 7 days back). Without an odometer
+  entity or recorder, unknown unless entered.
+- **Distance**: from the previous kept session in date order, with the §5bis
+  rules (unknown or decreasing reference → `null`).
+- **Energy**: when not entered, `distance × average consumption`, the average
+  being `Σ energy / Σ distance × 100` over the last 10 sessions before it with
+  a known distance, excluding estimated energies. Without a distance or
+  history the entry is rejected: the energy must be entered. The session is
+  flagged `energy_estimated: true`.
+- **Cost**: the session holds one tranche whose price is `cost / energy`, so
+  the cost equals the amount paid.
+- **Insertion**: the session is inserted in the history in date order. The
+  session that follows it is re-measured from its odometer (an unknown
+  odometer makes its distance `null`). If it is the latest kept session, it
+  becomes the last session and the odometer reference of the next charge, and
+  the session in progress is re-measured.
+- **Totals**: cost and session count are increased; the total energy is not
+  (it tracks the energy drawn from the outlet, for the Energy dashboard).
+- **Rejected** (translated validation error): start in the future or end
+  before start, overlap with the session in progress, a session already
+  starting at the same time, negative cost or non-positive energy, energy
+  impossible to estimate.
 
 ### Blueprint
 
