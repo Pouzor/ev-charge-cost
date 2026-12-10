@@ -15,6 +15,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import (
     DOMAIN,
+    EVENT_CHARGE_ADDED,
     EVENT_CHARGE_DISCARDED,
     EVENT_CHARGE_ENDED,
     EVENT_CHARGE_STARTED,
@@ -30,6 +31,7 @@ _MESSAGES = {
             "— session ended: {energy} kWh, {cost} {currency} in {duration}"
         ),
         EVENT_CHARGE_DISCARDED: "— short session discarded ({energy} kWh)",
+        EVENT_CHARGE_ADDED: "— manual charge added: {energy} kWh, {cost} {currency}",
     },
     "fr": {
         EVENT_CHARGE_STARTED: "— session démarrée",
@@ -37,6 +39,9 @@ _MESSAGES = {
             "— session terminée : {energy} kWh, {cost} {currency} en {duration}"
         ),
         EVENT_CHARGE_DISCARDED: "— session trop courte ignorée ({energy} kWh)",
+        EVENT_CHARGE_ADDED: (
+            "— charge manuelle ajoutée : {energy} kWh, {cost} {currency}"
+        ),
     },
 }
 
@@ -72,5 +77,6 @@ def async_describe_events(
         EVENT_CHARGE_STARTED,
         EVENT_CHARGE_ENDED,
         EVENT_CHARGE_DISCARDED,
+        EVENT_CHARGE_ADDED,
     ):
         async_describe_event(DOMAIN, event_type, describe)

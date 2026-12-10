@@ -67,6 +67,13 @@
     "step": {
       "init": {
         "title": "Options EV Charge Cost",
+        "menu_options": {
+          "settings": "Réglages",
+          "manual_charge": "Ajouter une charge manuelle"
+        }
+      },
+      "settings": {
+        "title": "Options EV Charge Cost",
         "data": {
           "power_entity": "Capteur de puissance",
           "energy_entity": "Compteur d'énergie (optionnel)",
@@ -84,6 +91,21 @@
           "start_delay_s": "Durée pendant laquelle la puissance doit rester au-dessus du seuil pour démarrer une session.",
           "stop_delay_s": "Durée pendant laquelle la puissance doit rester sous le seuil pour terminer une session.",
           "min_energy_kwh": "Les sessions plus courtes sont ignorées."
+        }
+      },
+      "manual_charge": {
+        "title": "Charge manuelle",
+        "description": "Enregistre une charge faite ailleurs (borne publique). Son coût et le nombre de sessions sont ajoutés aux totaux, pas son énergie.",
+        "data": {
+          "start": "Date et heure de début",
+          "cost": "Coût payé",
+          "duration": "Durée (facultatif)",
+          "energy_kwh": "Énergie (facultatif)",
+          "odometer_km": "Kilométrage (facultatif)"
+        },
+        "data_description": {
+          "energy_kwh": "Laisser vide pour l'estimer : km parcourus depuis la charge précédente × consommation moyenne des dernières charges.",
+          "odometer_km": "Laisser vide pour le lire dans l'historique du capteur de kilométrage à la fin de la charge."
         }
       },
       "price": {
@@ -112,7 +134,16 @@
       }
     },
     "error": {
-      "unsupported_price_unit": "Unité non supportée : utilisez {currency}/kWh, centimes/kWh ou {currency}/MWh."
+      "unsupported_price_unit": "Unité non supportée : utilisez {currency}/kWh, centimes/kWh ou {currency}/MWh.",
+      "invalid_date": "La date doit être passée (et la fin après le début).",
+      "overlaps_session": "La charge chevauche la session en cours.",
+      "duplicate_session": "Une session commence déjà à cette date.",
+      "invalid_value": "Le coût doit être positif et l'énergie supérieure à 0.",
+      "energy_unknown": "Impossible d'estimer l'énergie (kilométrage ou historique de consommation inconnu) : saisissez-la."
+    },
+    "abort": {
+      "charge_added": "Charge ajoutée : {energy} kWh, {cost} {currency}, {distance} km.",
+      "not_loaded": "Le point de charge n'est pas chargé."
     }
   },
   "selector": {
@@ -196,6 +227,36 @@
           "description": "Point de charge dont les totaux doivent être remis à zéro."
         }
       }
+    },
+    "add_charge": {
+      "name": "Ajouter une charge",
+      "description": "Enregistre une charge faite ailleurs à partir de son coût ; l'énergie et la distance sont estimées depuis l'historique si absentes.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Point de charge",
+          "description": "Point de charge auquel rattacher la charge."
+        },
+        "start": {
+          "name": "Date et heure de début",
+          "description": "Début de la charge (heure locale)."
+        },
+        "cost": {
+          "name": "Coût payé",
+          "description": "Montant payé, dans la devise de Home Assistant."
+        },
+        "duration": {
+          "name": "Durée",
+          "description": "Durée de la charge."
+        },
+        "energy_kwh": {
+          "name": "Énergie",
+          "description": "Laisser vide pour l'estimer : km parcourus depuis la charge précédente × consommation moyenne des dernières charges."
+        },
+        "odometer_km": {
+          "name": "Kilométrage",
+          "description": "Laisser vide pour le lire dans l'historique du capteur de kilométrage à la fin de la charge."
+        }
+      }
     }
   },
   "exceptions": {
@@ -204,6 +265,21 @@
     },
     "entry_not_loaded": {
       "message": "Le point de charge {name} n'est pas chargé."
+    },
+    "invalid_date": {
+      "message": "La date doit être passée (et la fin après le début)."
+    },
+    "overlaps_session": {
+      "message": "La charge chevauche la session en cours."
+    },
+    "duplicate_session": {
+      "message": "Une session commence déjà à cette date."
+    },
+    "invalid_value": {
+      "message": "Le coût doit être positif et l'énergie supérieure à 0."
+    },
+    "energy_unknown": {
+      "message": "Impossible d'estimer l'énergie (kilométrage ou historique de consommation inconnu) : saisissez-la."
     }
   }
 }

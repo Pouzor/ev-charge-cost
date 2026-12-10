@@ -29,3 +29,11 @@ DEFAULT_MIN_ENERGY_KWH: Final = 0.1
 EVENT_CHARGE_STARTED: Final = f"{DOMAIN}_charge_started"
 EVENT_CHARGE_ENDED: Final = f"{DOMAIN}_charge_ended"
 EVENT_CHARGE_DISCARDED: Final = f"{DOMAIN}_charge_discarded"
+EVENT_CHARGE_ADDED: Final = f"{DOMAIN}_charge_added"
+
+# Manual charge fields (service and options flow)
+ATTR_START: Final = "start"
+ATTR_COST: Final = "cost"
+ATTR_DURATION: Final = "duration"
+ATTR_ENERGY_KWH: Final = "energy_kwh"
+ATTR_ODOMETER_KM: Final = "odometer_km"

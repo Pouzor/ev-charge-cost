@@ -41,6 +41,9 @@
     "stop_session": {
       "service": "mdi:stop-circle-outline"
     },
+    "add_charge": {
+      "service": "mdi:ev-plug-type2"
+    },
     "reset_totals": {
       "service": "mdi:restore"
     }

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
+from homeassistant.components.recorder import get_instance, history
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, CONF_NAME
 from homeassistant.core import (
@@ -45,6 +46,7 @@ from .const import (
     CONF_STOP_DELAY_S,
     CONF_THRESHOLD_W,
     DOMAIN,
+    EVENT_CHARGE_ADDED,
     EVENT_CHARGE_DISCARDED,
     EVENT_CHARGE_ENDED,
     EVENT_CHARGE_STARTED,
@@ -67,6 +69,8 @@ MAX_HISTORY = 5000
 SAVE_DELAY_S = 30
 # HA does not fire a state change for an unchanged value: integrate anyway.
 TICK_INTERVAL = timedelta(seconds=60)
+# How far back to look for a valid odometer reading of a manual charge.
+ODOMETER_LOOKBACK = timedelta(days=7)
 
 _EVENTS = {
     SessionEvent.STARTED: EVENT_CHARGE_STARTED,
@@ -196,6 +200,65 @@ class ChargeTracker:
     @callback
     def async_force_stop(self) -> None:
         self._publish(self.machine.force_stop(dt_util.utcnow()))
+
+    async def async_add_manual(
+        self,
+        start: datetime,
+        cost: float,
+        duration: timedelta | None = None,
+        energy_kwh: float | None = None,
+        odometer_km: float | None = None,
+    ) -> ChargeSession:
+        """Record a charge done elsewhere; raises ManualEntryError."""
+        end = start + (duration or timedelta())
+        if odometer_km is None:
+            odometer_km = await self._odometer_at(end)
+        sessions, session = self.machine.add_manual(
+            self.history,
+            dt_util.utcnow(),
+            start=start,
+            end=end,
+            cost=cost,
+            energy_kwh=energy_kwh,
+            odometer_km=odometer_km,
+        )
+        self.history = sessions[-MAX_HISTORY:]
+        self._history_store.async_delay_save(self._history_snapshot, 1)
+        payload = {
+            "entry_id": self.entry_id,
+            "name": self.name,
+            "power_entity": self.power_entity,
+            **session.summary(),
+            "currency": self.currency,
+        }
+        if self.odometer_entity or odometer_km is not None:
+            payload.update(session.distance_summary())
+        _LOGGER.debug("%s: %s", EVENT_CHARGE_ADDED, payload)
+        self.hass.bus.async_fire(EVENT_CHARGE_ADDED, payload)
+        self._publish([])
+        return session
+
+    async def _odometer_at(self, when: datetime) -> float | None:
+        """Last valid odometer reading at ``when``, from the recorder."""
+        if not self.odometer_entity or "recorder" not in self.hass.config.components:
+            return None
+        states = await get_instance(self.hass).async_add_executor_job(
+            history.get_significant_states,
+            self.hass,
+            when - ODOMETER_LOOKBACK,
+            when + timedelta(seconds=1),
+            [self.odometer_entity],
+            None,
+            True,
+            False,
+        )
+        for state in reversed(states.get(self.odometer_entity, [])):
+            if (
+                isinstance(state, State)
+                and (km := _convert(state, DistanceConverter, "km", "km")) is not None
+            ):
+                return km
+        return None
 
     @callback
     def async_reset_totals(self) -> None:

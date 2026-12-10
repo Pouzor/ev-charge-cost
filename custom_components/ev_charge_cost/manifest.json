@@ -1,6 +1,7 @@
 {
   "domain": "ev_charge_cost",
   "name": "EV Charge Cost",
+  "after_dependencies": ["recorder"],
   "codeowners": ["@Pouzor"],
   "config_flow": true,
   "dependencies": [],

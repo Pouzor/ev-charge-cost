@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import UTC, datetime, tzinfo
 
 # Symbols accepted, besides the ISO 4217 code, for the main currencies.
 _SYMBOLS: dict[str, str] = {
@@ -66,3 +67,10 @@ def price_per_kwh(value: float, unit: str | None, currency: str) -> float | None
     else:
         return None
     return value * factor * _ENERGY[energy]
+
+
+def local_datetime(value: datetime, zone: tzinfo) -> datetime:
+    """UTC datetime; a naive ``value`` is a wall-clock time in ``zone``."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=zone)
+    return value.astimezone(UTC)
