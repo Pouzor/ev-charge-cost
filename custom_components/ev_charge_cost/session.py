@@ -9,7 +9,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
+from math import isfinite
 from typing import Any
+
+
+def valid_odometer(km: float | None) -> bool:
+    """An odometer is a finite, non-negative distance."""
+    return km is not None and isfinite(km) and km >= 0
 
 
 class State(StrEnum):
@@ -85,6 +91,8 @@ class ChargeSession:
     # Entered by hand (charge elsewhere): not measured at the outlet.
     manual: bool = False
     energy_estimated: bool = False
+    # Distinguish references before and after a configured source change.
+    odometer_generation: int = 0
 
     @classmethod
     def begin(cls, start: datetime, price: float | None) -> ChargeSession:
@@ -92,10 +100,14 @@ class ChargeSession:
 
     def set_odometer(self, km: float, reference_km: float | None) -> None:
         """Record the odometer; the distance needs a non-decreasing reference."""
+        if not valid_odometer(km):
+            return
         self.odometer_km = km
         self.distance_km = (
             km - reference_km
-            if reference_km is not None and km >= reference_km
+            if reference_km is not None
+            and valid_odometer(reference_km)
+            and km >= reference_km
             else None
         )
 
@@ -227,6 +239,7 @@ class ChargeSession:
             "distance_km": self.distance_km,
             "manual": self.manual,
             "energy_estimated": self.energy_estimated,
+            "odometer_generation": self.odometer_generation,
         }
 
     @classmethod
@@ -241,6 +254,7 @@ class ChargeSession:
             distance_km=data.get("distance_km"),
             manual=data.get("manual", False),
             energy_estimated=data.get("energy_estimated", False),
+            odometer_generation=data.get("odometer_generation", 0),
         )
 
 
@@ -299,6 +313,7 @@ class SessionMachine:
         *,
         use_energy_meter: bool,
         price: float | None = None,
+        odometer_entity: str | None = None,
     ) -> None:
         self.config = config
         self.use_energy_meter = use_energy_meter
@@ -316,6 +331,8 @@ class SessionMachine:
         # session: the distance of the next session is measured from it.
         self._odometer_km: float | None = None
         self._reference_km: float | None = None
+        self._odometer_entity = odometer_entity
+        self._odometer_generation = 0
 
     @property
     def price(self) -> float | None:
@@ -338,7 +355,7 @@ class SessionMachine:
             self.state = State.PENDING_START
             self.session = ChargeSession.begin(now, self._price)
             if self._odometer_km is not None:
-                self.session.set_odometer(self._odometer_km, self._reference_km)
+                self._record_odometer(self._odometer_km)
         elif self.state is State.PENDING_START and not above:
             self.state = State.IDLE
             self.session = None
@@ -372,20 +389,25 @@ class SessionMachine:
             self.session.change_price(now, price)
 
     def update_odometer(self, now: datetime, km: float | None) -> None:
-        """Feed an odometer reading (km); ``None`` is ignored.
+        """Feed an odometer reading (km); invalid readings are ignored.
 
         A reading while power is drawn replaces the one taken at the start:
         cloud car integrations often refresh the odometer only after plugging
         in. Not during the stop delay, when the car may already be driving.
         """
-        if km is None:
+        if km is None or not valid_odometer(km):
             return
         self._odometer_km = km
         if self.session is not None and self.state in (
             State.PENDING_START,
             State.CHARGING,
         ):
-            self.session.set_odometer(km, self._reference_km)
+            self._record_odometer(km)
+
+    def _record_odometer(self, km: float) -> None:
+        assert self.session is not None
+        self.session.odometer_generation = self._odometer_generation
+        self.session.set_odometer(km, self._reference_km)
 
     def check(self, now: datetime) -> list[Outcome]:
         """Integrate up to ``now`` and apply elapsed start/stop delays."""
@@ -458,11 +480,19 @@ class SessionMachine:
 
         index = sum(1 for s in history if s.start < start)
         previous = history[index - 1] if index else None
-        reference = previous.odometer_km if previous else None
+        if odometer_km is not None and not valid_odometer(odometer_km):
+            raise ManualEntryError("invalid_value")
+        reference = (
+            previous.odometer_km
+            if previous is not None
+            and previous.odometer_generation == self._odometer_generation
+            else None
+        )
         distance = (
             odometer_km - reference
             if odometer_km is not None
             and reference is not None
+            and valid_odometer(reference)
             and odometer_km >= reference
             else None
         )
@@ -476,12 +506,14 @@ class SessionMachine:
         session = ChargeSession.entered(
             start, end, cost, energy_kwh, energy_estimated=estimated
         )
+        session.odometer_generation = self._odometer_generation
         if odometer_km is not None:
             session.set_odometer(odometer_km, reference)
 
         following = history[index] if index < len(history) else None
         if following is not None:
-            self._remeasure(following, session.odometer_km)
+            if following.odometer_generation == session.odometer_generation:
+                self._remeasure(following, session.odometer_km)
         elif self.last_session is None or self.last_session.start < start:
             # The latest kept charge: the reference for the next session.
             self.last_session = session
@@ -557,6 +589,8 @@ class SessionMachine:
             "below_since": self._below_since.isoformat() if self._below_since else None,
             "odometer_km": self._odometer_km,
             "reference_km": self._reference_km,
+            "odometer_entity": self._odometer_entity,
+            "odometer_generation": self._odometer_generation,
         }
 
     def restore(self, data: dict[str, Any]) -> None:
@@ -589,5 +623,18 @@ class SessionMachine:
         )
         self._odometer_km = data.get("odometer_km")
         self._reference_km = data.get("reference_km")
+        self._odometer_generation = data.get("odometer_generation", 0)
+        if not valid_odometer(self._odometer_km):
+            self._odometer_km = None
+        if not valid_odometer(self._reference_km):
+            self._reference_km = None
+        # Older snapshots lack the source identity; adopt the configured source
+        # without rewriting history or dropping an otherwise valid reference.
+        if data.get("odometer_entity", self._odometer_entity) != self._odometer_entity:
+            self._odometer_generation += 1
+            self._odometer_km = self._reference_km = None
+            if self.session is not None:
+                self.session.odometer_km = self.session.distance_km = None
+                self.session.odometer_generation = self._odometer_generation
         if self.session is None:
             self.state = State.IDLE

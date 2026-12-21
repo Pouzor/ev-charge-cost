@@ -58,6 +58,7 @@ from .session import (
     Outcome,
     SessionEvent,
     SessionMachine,
+    valid_odometer,
 )
 from .units import parse_float, price_per_kwh
 
@@ -141,6 +142,7 @@ class ChargeTracker:
             ),
             use_energy_meter=self.energy_entity is not None,
             price=self._fixed_price,
+            odometer_entity=self.odometer_entity,
         )
         self.signal = f"{DOMAIN}_{entry.entry_id}_update"
         self._store: Store[dict[str, Any]] = Store(
@@ -256,6 +258,7 @@ class ChargeTracker:
             if (
                 isinstance(state, State)
                 and (km := _convert(state, DistanceConverter, "km", "km")) is not None
+                and valid_odometer(km)
             ):
                 return km
         return None
