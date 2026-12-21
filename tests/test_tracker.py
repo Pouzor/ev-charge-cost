@@ -48,6 +48,8 @@ async def test_session_with_energy_meter(
     assert ended.data["energy_kwh"] == 3.7
     assert ended.data["cost"] == 0.93
     assert ended.data["duration_s"] == 3600
+    assert ended.data["charging_duration_s"] == 3600
+    assert not ended.data["charging_duration_incomplete"]
     assert ended.data["currency"] == "EUR"
     assert ended.data["entry_id"] == entry.entry_id
     assert entry.runtime_data.machine.state is State.IDLE
@@ -217,3 +219,90 @@ async def test_uses_home_assistant_currency(
     (ended,) = events[EVENT_CHARGE_ENDED]
     assert ended.data["currency"] == "USD"
     assert ended.data["cost"] == 0.6
+
+
+async def test_connected_session_tracks_energy_while_paused(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, events
+) -> None:
+    connected = "binary_sensor.vehicle_connected"
+    _set(hass, POWER, 0, W)
+    _set(hass, ENERGY, 100, KWH)
+    hass.states.async_set(connected, "off")
+    entry = await _setup(hass, connected_entity=connected)
+    hass.states.async_set(connected, "on")
+    await hass.async_block_till_done()
+    _set(hass, POWER, 3700, W)
+    await _advance(hass, freezer, 600)
+    _set(hass, ENERGY, 102, KWH)
+    _set(hass, POWER, 0, W)
+    await _advance(hass, freezer, 3600)
+    assert entry.runtime_data.machine.session_active
+    assert not entry.runtime_data.machine.charging
+    assert not events[EVENT_CHARGE_ENDED]
+    _set(hass, ENERGY, 102.7, KWH)
+    hass.states.async_set(connected, "off")
+    await hass.async_block_till_done()
+    await _advance(hass, freezer, 120)
+    (ended,) = events[EVENT_CHARGE_ENDED]
+    assert ended.data["energy_kwh"] == 2.7
+    assert len(events[EVENT_CHARGE_STARTED]) == 1
+
+
+async def test_connected_reload_with_changed_meter_rebases(
+    hass: HomeAssistant
+) -> None:
+    connected = "binary_sensor.vehicle_connected"
+    new_meter = "sensor.lifetime_energy"
+    _set(hass, POWER, 0, W)
+    _set(hass, ENERGY, 0, KWH)
+    hass.states.async_set(connected, "on")
+    entry = await _setup(hass, connected_entity=connected)
+    _set(hass, ENERGY, 1, KWH)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.machine.session.energy_kwh == 1
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    _set(hass, new_meter, 883.5, KWH)
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_ENERGY_ENTITY: new_meter}
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    _set(hass, new_meter, 884.0, KWH)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.machine.session.energy_kwh == pytest.approx(1.5)
+
+
+async def test_history_average_sensors_refresh_when_history_changes(
+    hass: HomeAssistant,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from custom_components.ev_charge_cost.sensor import (
+        DISTANCE_SENSORS,
+        EvChargeCostSensor,
+    )
+    from custom_components.ev_charge_cost.session import ChargeSession
+
+    _set(hass, POWER, 0, W)
+    _set(hass, ENERGY, 100, KWH)
+    entry = await _setup(hass)
+    tracker = entry.runtime_data
+    desc = {d.key: d for d in DISTANCE_SENSORS}
+    sensor = EvChargeCostSensor(tracker, desc["average_cost_per_100km_recent"])
+    assert sensor.native_value is None
+
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    first = ChargeSession.entered(start, start + timedelta(minutes=5), 4, 20)
+    first.distance_km = 100
+    tracker.history = [first]
+    assert sensor.native_value == pytest.approx(4)
+    cached = tracker.distance_statistics(cost=True, limit=10)
+    assert tracker.distance_statistics(cost=True, limit=10) is cached
+    second = ChargeSession.entered(
+        start + timedelta(days=1), start + timedelta(days=1, minutes=5), 2, 5
+    )
+    second.distance_km = 20
+    tracker.history = [first, second]
+    assert sensor.native_value == pytest.approx(5)
+    assert sensor.extra_state_attributes["sessions_used"] == 2
+    assert sensor.extra_state_attributes["distance_km"] == 120

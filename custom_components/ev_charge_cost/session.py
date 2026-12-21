@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
+from math import isfinite
 from typing import Any
 
 
@@ -85,10 +86,17 @@ class ChargeSession:
     # Entered by hand (charge elsewhere): not measured at the outlet.
     manual: bool = False
     energy_estimated: bool = False
+    # None for historical/manual sessions without observed power duration.
+    charging_seconds: float | None = None
+    charging_duration_incomplete: bool = False
 
     @classmethod
     def begin(cls, start: datetime, price: float | None) -> ChargeSession:
-        return cls(start=start, tranches=[Tranche(start=start, price=price)])
+        return cls(
+            start=start,
+            tranches=[Tranche(start=start, price=price)],
+            charging_seconds=0.0,
+        )
 
     def set_odometer(self, km: float, reference_km: float | None) -> None:
         """Record the odometer; the distance needs a non-decreasing reference."""
@@ -182,6 +190,10 @@ class ChargeSession:
             "start": self.start.isoformat(),
             "end": self.end.isoformat() if self.end else None,
             "duration_s": int(self.duration().total_seconds()),
+            "charging_duration_s": self.charging_seconds,
+            "charging_duration_incomplete": (
+                self.charging_seconds is None or self.charging_duration_incomplete
+            ),
             "energy_kwh": round(self.energy_kwh, 3),
             "cost": round(self.cost, 2),
             "avg_price": round(avg, 4) if avg is not None else None,
@@ -227,6 +239,8 @@ class ChargeSession:
             "distance_km": self.distance_km,
             "manual": self.manual,
             "energy_estimated": self.energy_estimated,
+            "charging_seconds": self.charging_seconds,
+            "charging_duration_incomplete": self.charging_duration_incomplete,
         }
 
     @classmethod
@@ -241,6 +255,10 @@ class ChargeSession:
             distance_km=data.get("distance_km"),
             manual=data.get("manual", False),
             energy_estimated=data.get("energy_estimated", False),
+            charging_seconds=data.get("charging_seconds"),
+            charging_duration_incomplete=data.get(
+                "charging_duration_incomplete", False
+            ),
         )
 
 
@@ -276,6 +294,64 @@ def average_consumption(
     return sum(s.energy_kwh for s in usable) / distance * 100
 
 
+@dataclass(frozen=True)
+class DistanceStatistics:
+    """Distance-weighted statistics for a consistent set of stored sessions."""
+
+    count: int
+    distance_km: float
+    amount: float
+
+    @property
+    def per_100km(self) -> float | None:
+        return self.amount / self.distance_km * 100 if self.distance_km > 0 else None
+
+
+def distance_statistics(
+    sessions: list[ChargeSession],
+    *,
+    cost: bool,
+    limit: int | None = None,
+) -> DistanceStatistics:
+    """Measure costs or consumption over eligible completed sessions.
+
+    Known zero-distance sessions count: heating while parked costs energy too.
+    Unknown distances are excluded from both numerator and denominator.
+    Estimated energy is not a measurement; a manual charge with an actual
+    paid cost is still eligible for cost statistics.
+    """
+    eligible: list[tuple[float, float]] = []
+    for session in reversed(sessions):
+        distance = session.distance_km
+        if (
+            session.end is None
+            or distance is None
+            or not isfinite(distance)
+            or distance < 0
+        ):
+            continue
+        if cost:
+            if session.price_estimated or any(
+                t.price is None and t.energy_kwh != 0 for t in session.tranches
+            ):
+                continue
+            amount = session.cost
+        else:
+            if session.energy_estimated:
+                continue
+            amount = session.energy_kwh
+        if not isfinite(amount):
+            continue
+        eligible.append((distance, amount))
+        if limit is not None and len(eligible) >= limit:
+            break
+    return DistanceStatistics(
+        count=len(eligible),
+        distance_km=sum(distance for distance, _ in eligible),
+        amount=sum(amount for _, amount in eligible),
+    )
+
+
 class ManualEntryError(ValueError):
     """A manual charge that cannot be recorded; ``code`` is a translation key."""
 
@@ -299,7 +375,10 @@ class SessionMachine:
         *,
         use_energy_meter: bool,
         price: float | None = None,
+        use_connection: bool = False,
     ) -> None:
+        self.use_connection = use_connection
+        self._connected: bool | None = None
         self.config = config
         self.use_energy_meter = use_energy_meter
         self.state = State.IDLE
@@ -323,13 +402,86 @@ class SessionMachine:
 
     @property
     def charging(self) -> bool:
+        if self.use_connection:
+            return (
+                self.session_active
+                and self._power_w is not None
+                and self._power_w > self.config.threshold_w
+                and self._connected is not False
+            )
+        return self.session_active
+
+    @property
+    def session_active(self) -> bool:
         return self.state in (State.CHARGING, State.PENDING_STOP)
+
+    @property
+    def active_session(self) -> ChargeSession | None:
+        """Only confirmed sessions contribute to live combined totals."""
+        return self.session if self.session_active else None
+
+    @property
+    def total_energy_including_active(self) -> float:
+        session = self.active_session
+        return self.totals.energy_kwh + (session.energy_kwh if session else 0)
+
+    @property
+    def total_cost_including_active(self) -> float:
+        session = self.active_session
+        return self.totals.cost + (session.cost if session else 0)
+
+    def update_connected(
+        self, now: datetime, connected: bool | None
+    ) -> list[Outcome]:
+        """Track a plug connection; unknown is not a disconnect."""
+        if not self.use_connection:
+            return []
+        self._integrate(now)
+        previous, self._connected = self._connected, connected
+        if connected is None:
+            return []
+        if connected:
+            self._below_since = None
+            if self.session is None:
+                self.session = ChargeSession.begin(now, self._price)
+                if self._odometer_km is not None:
+                    self.session.set_odometer(self._odometer_km, self._reference_km)
+                self.state = State.CHARGING
+                return [(SessionEvent.STARTED, self.session)]
+            self.state = State.CHARGING
+        elif self.session is not None:
+            if self.state is not State.PENDING_STOP or previous is None:
+                # After an unknown period require a fresh, confirmed stop delay.
+                self._below_since = now
+            self.state = State.PENDING_STOP
+        return self.check(now)
+
+    def reset_meter_baseline(self) -> None:
+        """A different meter must never be treated as an energy increment."""
+        self._meter_kwh = None
 
     def update_power(self, now: datetime, watts: float | None) -> list[Outcome]:
         """Feed a new power reading; ``None`` means unavailable/unknown."""
         self._integrate(now)
+        if (
+            self.session is not None
+            and self._power_at is None
+            and now > self.session.start
+        ):
+            self.session.charging_duration_incomplete = True
         self._power_w = watts
         self._power_at = now
+        if self.use_connection:
+            # A manual stop can end a session without unplugging the car.
+            # Resume on the next active power reading, as in power mode.
+            if (
+                self.session is None
+                and self._connected is True
+                and watts is not None
+                and watts > self.config.threshold_w
+            ):
+                return self.update_connected(now, True)
+            return self.check(now)
         if watts is None:
             return []
 
@@ -381,6 +533,8 @@ class SessionMachine:
         if km is None:
             return
         self._odometer_km = km
+        if self.use_connection and self._connected is not True:
+            return
         if self.session is not None and self.state in (
             State.PENDING_START,
             State.CHARGING,
@@ -390,6 +544,18 @@ class SessionMachine:
     def check(self, now: datetime) -> list[Outcome]:
         """Integrate up to ``now`` and apply elapsed start/stop delays."""
         self._integrate(now)
+        if self.use_connection:
+            if (
+                self.session is not None
+                and self.state is State.PENDING_STOP
+                and self._connected is False
+                and self._below_since is not None
+                and now - self._below_since >= self.config.stop_delay
+            ):
+                # Include the stop grace period: final meter updates may arrive
+                # during it, and price tranches must not end before they start.
+                return self._finalize(now)
+            return []
         if self._power_w is None or self.session is None:
             return []
         if (
@@ -408,6 +574,14 @@ class SessionMachine:
 
     def next_deadline(self) -> datetime | None:
         """When ``check`` must be called for a pending delay to elapse."""
+        if self.use_connection:
+            if (
+                self.state is State.PENDING_STOP
+                and self._connected is False
+                and self._below_since is not None
+            ):
+                return self._below_since + self.config.stop_delay
+            return None
         if self.state is State.PENDING_START and self.session is not None:
             return self.session.start + self.config.start_delay
         if self.state is State.PENDING_STOP and self._below_since is not None:
@@ -421,8 +595,9 @@ class SessionMachine:
             self.state = State.IDLE
             self.session = None
             return []
-        if self.charging:
-            return self._finalize(self._below_since or now)
+        if self.session_active:
+            end = now if self.use_connection else self._below_since or now
+            return self._finalize(end)
         return []
 
     def reset_totals(self, now: datetime) -> None:
@@ -511,10 +686,27 @@ class SessionMachine:
             self.session.price_estimated = True
 
     def _integrate(self, now: datetime) -> None:
-        if self.use_energy_meter or self._power_at is None or now <= self._power_at:
+        if self._power_at is None or now <= self._power_at:
             return
-        if self._power_w is not None and self._power_w > 0:
-            hours = (now - self._power_at).total_seconds() / 3600
+        seconds = (now - self._power_at).total_seconds()
+        connected = not self.use_connection or self._connected is not False
+        session = self.session
+        if connected and session is not None:
+            if self._power_w is None:
+                session.charging_duration_incomplete = True
+            elif (
+                session.charging_seconds is not None
+                and self._power_w > self.config.threshold_w
+            ):
+                session.charging_seconds += seconds
+        # Keep the existing energy accounting unchanged.
+        if (
+            not self.use_energy_meter
+            and self._power_w is not None
+            and self._power_w > 0
+            and connected
+        ):
+            hours = seconds / 3600
             self._add_energy(self._power_w / 1000 * hours)
         self._power_at = now
 
@@ -525,7 +717,12 @@ class SessionMachine:
         self.state = State.IDLE
         self.session = None
         self._below_since = None
-        if session.energy_kwh < self.config.min_energy_kwh:
+        too_small = (
+            session.energy_kwh <= 0
+            if self.use_connection
+            else session.energy_kwh < self.config.min_energy_kwh
+        )
+        if too_small:
             return [(SessionEvent.DISCARDED, session)]
         self.last_session = session
         # An unknown odometer invalidates the reference rather than letting the
@@ -569,6 +766,9 @@ class SessionMachine:
         self.session = (
             ChargeSession.from_dict(data["session"]) if data["session"] else None
         )
+        if self.session is not None:
+            # No power samples were observed while Home Assistant was offline.
+            self.session.charging_duration_incomplete = True
         self.last_session = (
             ChargeSession.from_dict(data["last_session"])
             if data["last_session"]
@@ -591,3 +791,6 @@ class SessionMachine:
         self._reference_km = data.get("reference_km")
         if self.session is None:
             self.state = State.IDLE
+        elif self.use_connection:
+            self.state = State.CHARGING
+            self._below_since = None

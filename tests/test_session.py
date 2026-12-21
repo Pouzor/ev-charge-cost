@@ -10,6 +10,7 @@ from custom_components.ev_charge_cost.session import (
     SessionEvent,
     SessionMachine,
     State,
+    distance_statistics,
 )
 
 T0 = datetime(2026, 10, 30, 21, 0, tzinfo=UTC)
@@ -400,3 +401,280 @@ def test_sessions_stored_without_odometer_still_load():
     data = session.as_dict()
     del data["odometer_km"], data["distance_km"]
     assert ChargeSession.from_dict(data).distance_km is None
+
+
+def connected_machine() -> SessionMachine:
+    machine = SessionMachine(
+        CONFIG, use_energy_meter=True, price=0.25, use_connection=True
+    )
+    machine.update_energy(at(0), 100.0)
+    return machine
+
+
+def test_connection_keeps_charge_and_preheating_in_one_session():
+    machine = connected_machine()
+    machine.update_power(at(0), 0)
+    assert events(machine.update_connected(at(0), True)) == [SessionEvent.STARTED]
+    assert machine.session_active
+    assert not machine.charging
+    machine.update_power(at(60), 3700)
+    assert machine.charging
+    machine.update_energy(at(600), 102.0)
+    machine.update_power(at(600), 0)
+    assert machine.session_active
+    assert not machine.charging
+    assert machine.check(at(3600)) == []
+    machine.update_price(at(3600), 0.30)
+    machine.update_power(at(7200), 4000)
+    machine.update_energy(at(7800), 102.69)
+    machine.update_power(at(7800), 0)
+    assert machine.update_connected(at(8000), False) == []
+    assert machine.next_deadline() == at(8120)
+    # A late meter reading still belongs to the session.
+    machine.update_energy(at(8060), 102.70)
+    ((event, session),) = machine.check(at(8120))
+    assert event is SessionEvent.ENDED
+    assert session.energy_kwh == pytest.approx(2.70)
+    assert session.cost == pytest.approx(0.71)
+    assert machine.totals.count == 1
+    assert not machine.session_active
+
+
+def test_unknown_connection_does_not_finalize():
+    machine = connected_machine()
+    machine.update_connected(at(0), True)
+    machine.update_energy(at(60), 101.0)
+    machine.update_connected(at(120), False)
+    machine.update_connected(at(130), None)
+    assert machine.next_deadline() is None
+    assert machine.check(at(600)) == []
+    machine.update_connected(at(610), True)
+    assert machine.check(at(900)) == []
+    assert machine.session_active
+
+
+def test_connection_restore_during_a_pause():
+    machine = connected_machine()
+    machine.update_connected(at(0), True)
+    machine.update_energy(at(60), 101.0)
+    restored = connected_machine()
+    restored.restore(machine.as_dict())
+    restored.update_energy(at(100), 101.5)
+    restored.update_power(at(100), 0)
+    assert restored.update_connected(at(100), True) == []
+    assert restored.check(at(1000)) == []
+    assert restored.session.energy_kwh == pytest.approx(1.5)
+    assert restored.session_active
+    assert not restored.charging
+
+
+def test_connected_empty_session_discarded_but_small_consumption_kept():
+    machine = connected_machine()
+    machine.update_connected(at(0), True)
+    machine.update_connected(at(30), False)
+    assert events(machine.check(at(150))) == [SessionEvent.DISCARDED]
+    assert machine.totals.count == 0
+    machine.update_connected(at(180), True)
+    machine.update_energy(at(200), 100.02)
+    machine.update_connected(at(240), False)
+    assert events(machine.check(at(360))) == [SessionEvent.ENDED]
+    assert machine.totals.energy_kwh == pytest.approx(0.02)
+
+
+def test_connected_meter_source_rebase_preserves_accumulated_energy():
+    machine = connected_machine()
+    machine.update_connected(at(0), True)
+    machine.update_energy(at(60), 101.0)
+    machine.reset_meter_baseline()
+    machine.update_energy(at(70), 883.556)
+    machine.update_energy(at(80), 884.056)
+    assert machine.session.energy_kwh == pytest.approx(1.5)
+
+
+def test_connected_mode_ignores_odometer_after_unplug():
+    machine = connected_machine()
+    machine.update_odometer(at(0), 3900)
+    machine.update_connected(at(0), True)
+    machine.update_energy(at(60), 101.0)
+    machine.update_connected(at(120), False)
+    machine.update_odometer(at(150), 3910)
+    ((event, session),) = machine.check(at(240))
+    assert event is SessionEvent.ENDED
+    assert session.odometer_km == 3900
+
+
+def test_charging_duration_and_live_totals_include_preconditioning():
+    machine = connected_machine()
+    machine.update_power(at(0), 0)
+    machine.update_connected(at(0), True)
+    assert machine.active_session.avg_price is None
+    machine.update_power(at(60), 3700)
+    machine.update_energy(at(600), 102.0)
+    machine.update_power(at(600), 0)
+    assert machine.active_session.charging_seconds == 540
+    assert machine.total_energy_including_active == pytest.approx(2)
+    assert machine.total_cost_including_active == pytest.approx(0.5)
+    machine.update_price(at(3600), 0.30)
+    machine.update_power(at(7200), 4000)
+    machine.update_energy(at(7800), 102.7)
+    machine.update_power(at(7800), 0)
+    assert machine.active_session.charging_seconds == 1140
+    assert machine.active_session.avg_price == pytest.approx(0.71 / 2.7)
+    machine.update_connected(at(8000), False)
+    ((event, session),) = machine.check(at(8120))
+    assert event is SessionEvent.ENDED
+    assert session.charging_seconds == 1140
+    assert session.duration().total_seconds() == 8120
+    assert not session.charging_duration_incomplete
+    assert machine.total_energy_including_active == pytest.approx(2.7)
+    assert machine.total_cost_including_active == pytest.approx(0.71)
+    assert machine.active_session is None
+
+
+def test_charging_duration_power_mode_excludes_pause_and_stop_delay():
+    machine = SessionMachine(CONFIG, use_energy_meter=False, price=0.25)
+    machine.update_power(at(0), 3600)
+    machine.check(at(30))
+    machine.update_power(at(300), 0)
+    machine.update_power(at(360), 3600)
+    machine.update_power(at(660), 0)
+    ((event, session),) = machine.check(at(780))
+    assert event is SessionEvent.ENDED
+    assert session.charging_seconds == 600
+    assert session.duration().total_seconds() == 660
+    assert session.energy_kwh == pytest.approx(0.6)
+    assert session.cost == pytest.approx(0.15)
+
+
+def test_duration_survives_restart_but_marks_unobserved_time_incomplete():
+    machine = connected_machine()
+    machine.update_power(at(0), 0)
+    machine.update_connected(at(0), True)
+    machine.update_power(at(10), 3700)
+    machine.check(at(100))
+    restored = connected_machine()
+    restored.restore(machine.as_dict())
+    restored.update_power(at(200), 3700)
+    restored.update_connected(at(200), True)
+    restored.update_power(at(300), 0)
+    assert restored.active_session.charging_seconds == 190
+    assert restored.active_session.charging_duration_incomplete
+
+
+def test_legacy_and_manual_sessions_have_unknown_charging_duration():
+    session = ChargeSession.begin(at(0), 0.25)
+    session.add_energy(2)
+    old = session.as_dict()
+    del old["charging_seconds"], old["charging_duration_incomplete"]
+    restored = ChargeSession.from_dict(old)
+    assert restored.charging_seconds is None
+    assert restored.energy_kwh == 2
+    assert restored.cost == 0.5
+    assert restored.summary()["charging_duration_incomplete"]
+    manual = ChargeSession.entered(at(0), at(300), 2, 4)
+    assert manual.charging_seconds is None
+
+
+def test_unknown_power_does_not_invent_duration():
+    machine = connected_machine()
+    machine.update_power(at(0), 0)
+    machine.update_connected(at(0), True)
+    machine.update_power(at(60), 3700)
+    machine.update_power(at(120), None)
+    machine.check(at(240))
+    machine.update_power(at(300), 3700)
+    machine.update_power(at(360), 0)
+    assert machine.active_session.charging_seconds == 120
+    assert machine.active_session.charging_duration_incomplete
+
+
+def test_live_totals_do_not_count_pending_or_double_count_finished_session():
+    machine = meter_machine()
+    machine.update_power(at(0), 3700)
+    machine.update_energy(at(10), 101)
+    assert machine.total_energy_including_active == 0
+    machine.check(at(30))
+    assert machine.total_energy_including_active == 1
+    assert machine.total_cost_including_active == 0.25
+    machine.update_power(at(60), 0)
+    machine.check(at(180))
+    assert machine.total_energy_including_active == 1
+    assert machine.total_cost_including_active == 0.25
+    assert machine.totals.count == 1
+
+
+def _recorded_session(
+    distance, energy, cost, *, energy_estimated=False, price_estimated=False
+):
+    """Build a completed measured or manually entered session."""
+    session = ChargeSession.entered(
+        at(0), at(60), cost, energy, energy_estimated=energy_estimated
+    )
+    session.distance_km = distance
+    session.price_estimated = price_estimated
+    return session
+
+
+def test_distance_statistics_are_weighted():
+    sessions = [
+        _recorded_session(20, 6.4, 1.7),
+        _recorded_session(100, 18, 4),
+        _recorded_session(80, 14, 3.6),
+    ]
+    energy = distance_statistics(sessions, cost=False)
+    cost = distance_statistics(sessions, cost=True)
+    assert energy.count == cost.count == 3
+    assert energy.distance_km == cost.distance_km == 200
+    assert energy.per_100km == pytest.approx(19.2)
+    assert cost.per_100km == pytest.approx(4.65)
+
+
+def test_distance_statistics_include_known_stationary_energy_and_skip_unknown():
+    sessions = [
+        _recorded_session(100, 18, 4),
+        _recorded_session(0, 2, 0.6),
+        _recorded_session(None, 100, 100),
+        _recorded_session(-10, 100, 100),
+        ChargeSession.begin(at(100), 0.3),
+    ]
+    energy = distance_statistics(sessions, cost=False)
+    cost = distance_statistics(sessions, cost=True)
+    assert energy.count == cost.count == 2
+    assert energy.per_100km == pytest.approx(20)
+    assert cost.per_100km == pytest.approx(4.6)
+
+
+def test_distance_statistics_filter_estimates_by_metric():
+    sessions = [
+        _recorded_session(100, 18, 4),
+        _recorded_session(100, 99, 5, energy_estimated=True),
+        _recorded_session(50, 10, 99, price_estimated=True),
+    ]
+    unknown_price = _recorded_session(50, 10, 2)
+    unknown_price.tranches[0].price = None
+    sessions.append(unknown_price)
+    energy = distance_statistics(sessions, cost=False)
+    cost = distance_statistics(sessions, cost=True)
+    assert energy.count == 3
+    assert energy.per_100km == pytest.approx(19)
+    assert cost.count == 2
+    assert cost.per_100km == pytest.approx(4.5)
+
+
+def test_distance_statistics_use_last_ten_eligible_sessions():
+    sessions = [_recorded_session(100, 99, 99)]
+    sessions += [_recorded_session(100, 20, 5) for _ in range(10)]
+    sessions += [_recorded_session(None, 100, 100)]
+    recent = distance_statistics(sessions, cost=True, limit=10)
+    total = distance_statistics(sessions, cost=True)
+    assert recent.count == 10
+    assert recent.per_100km == pytest.approx(5)
+    assert total.count == 11
+    assert total.per_100km == pytest.approx(149 / 11)
+
+
+def test_distance_statistics_unknown_without_distance():
+    zero = _recorded_session(0, 1, 0.3)
+    assert distance_statistics([], cost=False).per_100km is None
+    assert distance_statistics([zero], cost=True).per_100km is None
+    assert distance_statistics([zero], cost=False).amount == 1

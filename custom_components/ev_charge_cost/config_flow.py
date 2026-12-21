@@ -29,6 +29,7 @@ from .const import (
     ATTR_ENERGY_KWH,
     ATTR_ODOMETER_KM,
     ATTR_START,
+    CONF_CONNECTED_ENTITY,
     CONF_ENERGY_ENTITY,
     CONF_MIN_ENERGY_KWH,
     CONF_ODOMETER_ENTITY,
@@ -71,6 +72,9 @@ def _sources_schema() -> vol.Schema:
         {
             vol.Required(CONF_POWER_ENTITY): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="sensor", device_class="power")
+            ),
+            vol.Optional(CONF_CONNECTED_ENTITY): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="binary_sensor")
             ),
             vol.Optional(CONF_ENERGY_ENTITY): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="sensor", device_class="energy")
@@ -299,7 +303,11 @@ class EvChargeCostOptionsFlow(OptionsFlow):
         if user_input is not None:
             self._options.update(user_input)
             # Store the keys explicitly so clearing a field overrides entry.data.
-            for key in (CONF_ENERGY_ENTITY, CONF_ODOMETER_ENTITY):
+            for key in (
+                CONF_CONNECTED_ENTITY,
+                CONF_ENERGY_ENTITY,
+                CONF_ODOMETER_ENTITY,
+            ):
                 self._options[key] = user_input.get(key)
             return await self.async_step_price()
 

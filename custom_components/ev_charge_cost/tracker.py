@@ -35,6 +35,7 @@ from homeassistant.util.unit_conversion import (
 )
 
 from .const import (
+    CONF_CONNECTED_ENTITY,
     CONF_ENERGY_ENTITY,
     CONF_MIN_ENERGY_KWH,
     CONF_ODOMETER_ENTITY,
@@ -55,9 +56,11 @@ from .const import (
 from .session import (
     ChargeSession,
     DetectionConfig,
+    DistanceStatistics,
     Outcome,
     SessionEvent,
     SessionMachine,
+    distance_statistics,
 )
 from .units import parse_float, price_per_kwh
 
@@ -122,6 +125,7 @@ class ChargeTracker:
         # ISO 4217 code configured in Home Assistant; prices are per kWh in it.
         self.currency: str = hass.config.currency
         self.power_entity: str = config[CONF_POWER_ENTITY]
+        self.connected_entity: str | None = config.get(CONF_CONNECTED_ENTITY)
         self.energy_entity: str | None = config.get(CONF_ENERGY_ENTITY)
         self.odometer_entity: str | None = config.get(CONF_ODOMETER_ENTITY)
         self.price_entity: str | None = (
@@ -141,6 +145,7 @@ class ChargeTracker:
             ),
             use_energy_meter=self.energy_entity is not None,
             price=self._fixed_price,
+            use_connection=self.connected_entity is not None,
         )
         self.signal = f"{DOMAIN}_{entry.entry_id}_update"
         self._store: Store[dict[str, Any]] = Store(
@@ -148,16 +153,39 @@ class ChargeTracker:
         )
         # Kept apart from the machine snapshot, which is saved far more often.
         self.history: list[ChargeSession] = []
+        self._stats_history: list[ChargeSession] | None = None
+        self._stats_cache: dict[tuple[bool, int | None], DistanceStatistics] = {}
         self._history_store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, history_storage_key(entry.entry_id)
         )
         self._unsubs: list[CALLBACK_TYPE] = []
         self._cancel_deadline: CALLBACK_TYPE | None = None
 
+    def distance_statistics(
+        self, *, cost: bool, limit: int | None
+    ) -> DistanceStatistics:
+        """Cache statistics until the completed history is replaced."""
+        if self._stats_history is not self.history:
+            self._stats_history = self.history
+            self._stats_cache.clear()
+        key = (cost, limit)
+        if key not in self._stats_cache:
+            self._stats_cache[key] = distance_statistics(
+                self.history, cost=cost, limit=limit
+            )
+        return self._stats_cache[key]
+
     async def async_start(self) -> None:
         """Restore the persisted state, then start listening."""
         if data := await self._store.async_load():
             self.machine.restore(data)
+            # Old snapshots have no meter identity. When opting into connection
+            # detection, establish a fresh baseline rather than risk a jump.
+            if (
+                data.get("energy_entity", self.energy_entity) != self.energy_entity
+                or ("energy_entity" not in data and self.connected_entity)
+            ):
+                self.machine.reset_meter_baseline()
         if history := await self._history_store.async_load():
             self.history = [ChargeSession.from_dict(s) for s in history["sessions"]]
         now = dt_util.utcnow()
@@ -173,8 +201,13 @@ class ChargeTracker:
             self.machine.update_price(
                 now, _price(self._state(self.price_entity), self.currency)
             )
-        self._publish(self.machine.update_power(now, self._read_power()))
+        outcomes = self.machine.update_power(now, self._read_power())
+        if self.connected_entity:
+            outcomes += self.machine.update_connected(now, self._read_connected())
+        self._publish(outcomes)
 
+        if self.connected_entity:
+            self._track(self.connected_entity, self._on_connected)
         self._track(self.power_entity, self._on_power)
         if self.energy_entity:
             self._track(self.energy_entity, self._on_energy)
@@ -194,7 +227,7 @@ class ChargeTracker:
         if self._cancel_deadline:
             self._cancel_deadline()
             self._cancel_deadline = None
-        await self._store.async_save(self.machine.as_dict())
+        await self._store.async_save(self._machine_snapshot())
         await self._history_store.async_save(self._history_snapshot())
 
     @callback
@@ -265,11 +298,20 @@ class ChargeTracker:
         self.machine.reset_totals(dt_util.utcnow())
         self._publish([])
 
+    def _machine_snapshot(self) -> dict[str, Any]:
+        return {**self.machine.as_dict(), "energy_entity": self.energy_entity}
+
     def _history_snapshot(self) -> dict[str, Any]:
         return {"sessions": [s.as_dict() for s in self.history]}
 
     def _state(self, entity_id: str | None) -> State | None:
         return self.hass.states.get(entity_id) if entity_id else None
+
+    def _read_connected(self) -> bool | None:
+        state = self._state(self.connected_entity)
+        if state is not None and state.state in ("on", "off"):
+            return state.state == "on"
+        return None
 
     def _read_power(self) -> float | None:
         return _convert(self._state(self.power_entity), PowerConverter, "W", "W")
@@ -288,6 +330,14 @@ class ChargeTracker:
         self._unsubs.append(
             async_track_state_change_event(self.hass, entity_id, action)
         )
+
+    @callback
+    def _on_connected(self, event: Event[EventStateChangedData]) -> None:
+        now = dt_util.utcnow()
+        # Flush the current cumulative meter before changing session ownership.
+        if self.energy_entity:
+            self.machine.update_energy(now, self._read_energy())
+        self._publish(self.machine.update_connected(now, self._read_connected()))
 
     @callback
     def _on_power(self, event: Event[EventStateChangedData]) -> None:
@@ -356,5 +406,5 @@ class ChargeTracker:
                 self.hass, self._on_deadline, deadline
             )
 
-        self._store.async_delay_save(self.machine.as_dict, SAVE_DELAY_S)
+        self._store.async_delay_save(self._machine_snapshot, SAVE_DELAY_S)
         async_dispatcher_send(self.hass, self.signal)

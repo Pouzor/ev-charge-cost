@@ -22,16 +22,26 @@ CHARGING = BinarySensorEntityDescription(
 )
 
 
+SESSION_ACTIVE = BinarySensorEntityDescription(
+    key="session_active",
+    translation_key="session_active",
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: EvChargeCostConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    async_add_entities([ChargingBinarySensor(entry.runtime_data, CHARGING)])
+    tracker = entry.runtime_data
+    entities: list[BinarySensorEntity] = [ChargingBinarySensor(tracker, CHARGING)]
+    if tracker.machine.use_connection:
+        entities.append(SessionActiveBinarySensor(tracker, SESSION_ACTIVE))
+    async_add_entities(entities)
 
 
 class ChargingBinarySensor(EvChargeCostEntity, BinarySensorEntity):
-    """On while a session is confirmed (charging or waiting for the stop delay)."""
+    """Charging power in connection mode; confirmed session in legacy mode."""
 
     @property
     def is_on(self) -> bool:
@@ -40,3 +50,11 @@ class ChargingBinarySensor(EvChargeCostEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {"detection_state": self.tracker.machine.state.value}
+
+
+class SessionActiveBinarySensor(EvChargeCostEntity, BinarySensorEntity):
+    """On throughout a connected session, including charging pauses."""
+
+    @property
+    def is_on(self) -> bool:
+        return self.tracker.machine.session_active

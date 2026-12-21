@@ -26,7 +26,7 @@ from homeassistant.util import dt as dt_util
 
 from . import EvChargeCostConfigEntry
 from .entity import EvChargeCostEntity
-from .session import ChargeSession, SessionMachine
+from .session import CONSUMPTION_SESSIONS, ChargeSession, SessionMachine
 from .tracker import ChargeTracker
 
 
@@ -34,15 +34,33 @@ def _minutes(session: ChargeSession) -> float:
     return session.duration(dt_util.utcnow()).total_seconds() / 60
 
 
-def _current(fn: Callable[[ChargeSession], float]) -> Callable[[SessionMachine], Any]:
+def _current(
+    fn: Callable[[ChargeSession], float | None],
+) -> Callable[[SessionMachine], Any]:
     """Value of the confirmed session in progress, 0 outside a session."""
-    return lambda m: fn(m.session) if m.charging and m.session else 0
+    return lambda m: fn(m.session) if m.session_active and m.session else 0
 
 
 def _last(
     fn: Callable[[ChargeSession], float | None],
 ) -> Callable[[SessionMachine], Any]:
     return lambda m: fn(m.last_session) if m.last_session else None
+
+
+def _charging_minutes(session: ChargeSession) -> float | None:
+    if session.charging_seconds is None:
+        return None
+    return session.charging_seconds / 60
+
+
+def _charging_attrs(session: ChargeSession | None) -> dict[str, Any] | None:
+    if session is None:
+        return None
+    return {
+        "duration_incomplete": (
+            session.charging_seconds is None or session.charging_duration_incomplete
+        )
+    }
 
 
 def _last_attrs(machine: SessionMachine) -> dict[str, Any] | None:
@@ -56,6 +74,8 @@ class EvChargeCostSensorDescription(SensorEntityDescription):
     last_reset_fn: Callable[[SessionMachine], datetime | None] = lambda _: None
     # Unit built from the Home Assistant currency (e.g. "EUR", "EUR/kWh").
     currency_unit_fn: Callable[[str], str] | None = None
+    history_cost: bool | None = None
+    history_limit: int | None = None
 
 
 def _energy(key: str, state_class: SensorStateClass | None, value_fn):
@@ -83,7 +103,7 @@ def _cost(key: str, state_class: SensorStateClass | None, value_fn, **kwargs):
     )
 
 
-def _duration(key: str, value_fn):
+def _duration(key: str, value_fn, **kwargs):
     return EvChargeCostSensorDescription(
         key=key,
         translation_key=key,
@@ -91,6 +111,7 @@ def _duration(key: str, value_fn):
         native_unit_of_measurement=UnitOfTime.MINUTES,
         suggested_display_precision=0,
         value_fn=value_fn,
+        **kwargs,
     )
 
 
@@ -104,9 +125,45 @@ SENSORS: tuple[EvChargeCostSensorDescription, ...] = (
     # MONETARY only allows TOTAL, which would record the drop as negative cost.
     _cost("session_cost", None, _current(lambda s: s.cost)),
     _duration("session_duration", _current(_minutes)),
+    _duration(
+        "session_charging_duration",
+        _current(_charging_minutes),
+        attrs_fn=lambda m: _charging_attrs(m.active_session),
+    ),
+    EvChargeCostSensorDescription(
+        key="session_average_price",
+        translation_key="session_average_price",
+        currency_unit_fn=lambda c: f"{c}/{UnitOfEnergy.KILO_WATT_HOUR}",
+        suggested_display_precision=4,
+        value_fn=lambda m: m.active_session.avg_price if m.active_session else None,
+    ),
     _energy("last_session_energy", None, _last(lambda s: s.energy_kwh)),
     _cost("last_session_cost", None, _last(lambda s: s.cost), attrs_fn=_last_attrs),
     _duration("last_session_duration", _last(_minutes)),
+    _duration(
+        "last_session_charging_duration",
+        _last(_charging_minutes),
+        attrs_fn=lambda m: _charging_attrs(m.last_session),
+    ),
+    EvChargeCostSensorDescription(
+        key="last_session_average_price",
+        translation_key="last_session_average_price",
+        currency_unit_fn=lambda c: f"{c}/{UnitOfEnergy.KILO_WATT_HOUR}",
+        suggested_display_precision=4,
+        value_fn=_last(lambda s: s.avg_price),
+    ),
+    # Live figures can drop if a power-detected session is discarded.
+    # Do not publish them as cumulative long-term statistics.
+    _energy(
+        "total_energy_including_active",
+        None,
+        lambda m: m.total_energy_including_active,
+    ),
+    _cost(
+        "total_cost_including_active",
+        None,
+        lambda m: m.total_cost_including_active,
+    ),
     _energy(
         "total_energy",
         SensorStateClass.TOTAL_INCREASING,
@@ -136,6 +193,27 @@ SENSORS: tuple[EvChargeCostSensorDescription, ...] = (
 )
 
 
+def _history_average(
+    key: str, *, cost: bool, limit: int | None
+) -> EvChargeCostSensorDescription:
+    return EvChargeCostSensorDescription(
+        key=key,
+        translation_key=key,
+        device_class=None if cost else SensorDeviceClass.ENERGY_DISTANCE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=(
+            None if cost else UnitOfEnergyDistance.KILO_WATT_HOUR_PER_100_KM
+        ),
+        currency_unit_fn=(
+            (lambda c: f"{c}/100 {UnitOfLength.KILOMETERS}") if cost else None
+        ),
+        suggested_display_precision=2 if cost else 1,
+        value_fn=lambda _: None,
+        history_cost=cost,
+        history_limit=limit,
+    )
+
+
 # Only created when an odometer entity is configured.
 DISTANCE_SENSORS: tuple[EvChargeCostSensorDescription, ...] = (
     EvChargeCostSensorDescription(
@@ -163,6 +241,14 @@ DISTANCE_SENSORS: tuple[EvChargeCostSensorDescription, ...] = (
         suggested_display_precision=2,
         value_fn=_last(lambda s: s.cost_per_100km),
     ),
+    _history_average(
+        "average_consumption_recent", cost=False, limit=CONSUMPTION_SESSIONS
+    ),
+    _history_average(
+        "average_cost_per_100km_recent", cost=True, limit=CONSUMPTION_SESSIONS
+    ),
+    _history_average("average_consumption_total", cost=False, limit=None),
+    _history_average("average_cost_per_100km_total", cost=True, limit=None),
 )
 
 
@@ -190,10 +276,25 @@ class EvChargeCostSensor(EvChargeCostEntity, SensorEntity):
 
     @property
     def native_value(self) -> Any:
+        desc = self.entity_description
+        if desc.history_cost is not None:
+            return self.tracker.distance_statistics(
+                cost=desc.history_cost, limit=desc.history_limit
+            ).per_100km
         return self.entity_description.value_fn(self.tracker.machine)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
+        desc = self.entity_description
+        if desc.history_cost is not None:
+            stats = self.tracker.distance_statistics(
+                cost=desc.history_cost, limit=desc.history_limit
+            )
+            return {
+                "sessions_used": stats.count,
+                "distance_km": stats.distance_km,
+                "cost" if desc.history_cost else "energy_kwh": stats.amount,
+            }
         return self.entity_description.attrs_fn(self.tracker.machine)
 
     @property
