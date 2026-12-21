@@ -13,7 +13,7 @@
         "data_description": {
           "power_entity": "Sensor in W or kW used to detect charging.",
           "energy_entity": "Cumulative kWh sensor; preferred over integrating the power.",
-          "odometer_entity": "Car mileage sensor; gives the distance driven between charges and the consumption per 100 km."
+          "odometer_entity": "Total vehicle mileage (odometer), not remaining driving range. Changing the sensor starts a new distance baseline."
         }
       },
       "detection": {
@@ -86,7 +86,7 @@
         "data_description": {
           "power_entity": "Sensor in W or kW used to detect charging.",
           "energy_entity": "Cumulative kWh sensor; preferred over integrating the power.",
-          "odometer_entity": "Car mileage sensor; gives the distance driven between charges and the consumption per 100 km.",
+          "odometer_entity": "Total vehicle mileage (odometer), not remaining driving range. Changing the sensor starts a new distance baseline.",
           "threshold_w": "Charging when power is above this value.",
           "start_delay_s": "Power must stay above the threshold this long to start a session.",
           "stop_delay_s": "Power must stay below the threshold this long to end a session.",
