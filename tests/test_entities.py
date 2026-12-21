@@ -53,6 +53,10 @@ async def test_entities_follow_a_session(
     assert _value(hass, "session_energy") == 2
     assert _value(hass, "session_cost") == 0.5
     assert _value(hass, "session_duration") == pytest.approx(30)
+    assert _value(hass, "session_charging_duration") == pytest.approx(30)
+    assert _value(hass, "session_average_price") == pytest.approx(0.25)
+    assert _value(hass, "total_energy_including_active_session") == 2
+    assert _value(hass, "total_cost_including_active_session") == 0.5
 
     set_state(hass, POWER, 0, W)
     await advance(hass, freezer, 120)
@@ -61,6 +65,10 @@ async def test_entities_follow_a_session(
     assert _value(hass, "last_session_energy") == 2
     assert _value(hass, "last_session_cost") == 0.5
     assert _value(hass, "last_session_duration") == pytest.approx(30)
+    assert _value(hass, "last_session_charging_duration") == pytest.approx(30)
+    assert _value(hass, "last_session_average_price") == pytest.approx(0.25)
+    assert _value(hass, "total_energy_including_active_session") == 2
+    assert _value(hass, "total_cost_including_active_session") == 0.5
     assert _value(hass, "total_energy") == 2
     assert _value(hass, "total_cost") == 0.5
     assert _value(hass, "sessions") == 1
@@ -73,7 +81,7 @@ async def test_entities_follow_a_session(
     assert device.identifiers == {(DOMAIN, entry.entry_id)}
     assert device.name == "Voiture"
     entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
-    assert len(entities) == 12
+    assert len(entities) == 18
     assert all(e.device_id == device.id for e in entities)
 
 

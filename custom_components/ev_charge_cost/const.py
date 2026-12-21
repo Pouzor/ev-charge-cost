@@ -6,6 +6,7 @@ DOMAIN: Final = "ev_charge_cost"
 
 # Config / options keys
 CONF_POWER_ENTITY: Final = "power_entity"
+CONF_CONNECTED_ENTITY: Final = "connected_entity"
 CONF_ENERGY_ENTITY: Final = "energy_entity"
 CONF_ODOMETER_ENTITY: Final = "odometer_entity"
 CONF_THRESHOLD_W: Final = "threshold_w"
