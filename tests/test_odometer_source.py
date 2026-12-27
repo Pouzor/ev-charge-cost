@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from custom_components.ev_charge_cost.session import (
     ChargeSession,
     DetectionConfig,
@@ -11,7 +13,12 @@ from custom_components.ev_charge_cost.session import (
 )
 
 T0 = datetime(2026, 12, 12, 5, tzinfo=UTC)
-CONFIG = DetectionConfig(200, timedelta(seconds=30), timedelta(seconds=120), 0.1)
+CONFIG = DetectionConfig(
+    threshold_w=200,
+    start_delay=timedelta(seconds=30),
+    stop_delay=timedelta(seconds=120),
+    min_energy_kwh=0.1,
+)
 RANGE = "sensor.remaining_range"
 MILEAGE = "sensor.odometer"
 
@@ -156,7 +163,7 @@ def test_manual_charge_does_not_remeasure_old_source_history():
 def test_invalid_manual_odometer_is_rejected():
     tracker = machine()
     for value in (-1, float("nan"), float("inf")):
-        try:
+        with pytest.raises(ManualEntryError, match=r"^invalid_value$"):
             tracker.add_manual(
                 [],
                 at(3600),
@@ -166,8 +173,4 @@ def test_invalid_manual_odometer_is_rejected():
                 energy_kwh=5,
                 odometer_km=value,
             )
-        except ManualEntryError as error:
-            assert error.code == "invalid_value"
-        else:
-            raise AssertionError("Invalid manual odometer accepted")
     assert tracker.totals.count == 0

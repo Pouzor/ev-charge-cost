@@ -257,8 +257,7 @@ class ChargeTracker:
         for state in reversed(states.get(self.odometer_entity, [])):
             if (
                 isinstance(state, State)
-                and (km := _convert(state, DistanceConverter, "km", "km")) is not None
-                and valid_odometer(km)
+                and valid_odometer(km := _convert(state, DistanceConverter, "km", "km"))
             ):
                 return km
         return None

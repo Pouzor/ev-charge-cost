@@ -10,12 +10,18 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 from math import isfinite
-from typing import Any
+from typing import Any, TypeGuard
 
 
-def valid_odometer(km: float | None) -> bool:
+def valid_odometer(km: float | None) -> TypeGuard[float]:
     """An odometer is a finite, non-negative distance."""
     return km is not None and isfinite(km) and km >= 0
+
+
+def _distance_since(km: float | None, reference_km: float | None) -> float | None:
+    if valid_odometer(km) and valid_odometer(reference_km) and km >= reference_km:
+        return km - reference_km
+    return None
 
 
 class State(StrEnum):
@@ -103,13 +109,7 @@ class ChargeSession:
         if not valid_odometer(km):
             return
         self.odometer_km = km
-        self.distance_km = (
-            km - reference_km
-            if reference_km is not None
-            and valid_odometer(reference_km)
-            and km >= reference_km
-            else None
-        )
+        self.distance_km = _distance_since(km, reference_km)
 
     @classmethod
     def entered(
@@ -395,7 +395,7 @@ class SessionMachine:
         cloud car integrations often refresh the odometer only after plugging
         in. Not during the stop delay, when the car may already be driving.
         """
-        if km is None or not valid_odometer(km):
+        if not valid_odometer(km):
             return
         self._odometer_km = km
         if self.session is not None and self.state in (
@@ -488,14 +488,7 @@ class SessionMachine:
             and previous.odometer_generation == self._odometer_generation
             else None
         )
-        distance = (
-            odometer_km - reference
-            if odometer_km is not None
-            and reference is not None
-            and valid_odometer(reference)
-            and odometer_km >= reference
-            else None
-        )
+        distance = _distance_since(odometer_km, reference)
         estimated = energy_kwh is None
         if energy_kwh is None:
             consumption = average_consumption(history[:index])
