@@ -13,7 +13,7 @@
         "data_description": {
           "power_entity": "Capteur en W ou kW utilisé pour détecter la charge.",
           "energy_entity": "Capteur kWh cumulé ; prioritaire sur l'intégration de la puissance.",
-          "odometer_entity": "Capteur de kilométrage de la voiture ; donne la distance parcourue entre deux charges et la consommation aux 100 km."
+          "odometer_entity": "Kilométrage total du véhicule, et non autonomie restante. Un changement de capteur réinitialise la référence de distance."
         }
       },
       "detection": {
@@ -86,7 +86,7 @@
         "data_description": {
           "power_entity": "Capteur en W ou kW utilisé pour détecter la charge.",
           "energy_entity": "Capteur kWh cumulé ; prioritaire sur l'intégration de la puissance.",
-          "odometer_entity": "Capteur de kilométrage de la voiture ; donne la distance parcourue entre deux charges et la consommation aux 100 km.",
+          "odometer_entity": "Kilométrage total du véhicule, et non autonomie restante. Un changement de capteur réinitialise la référence de distance.",
           "threshold_w": "La charge est détectée au-dessus de cette puissance.",
           "start_delay_s": "Durée pendant laquelle la puissance doit rester au-dessus du seuil pour démarrer une session.",
           "stop_delay_s": "Durée pendant laquelle la puissance doit rester sous le seuil pour terminer une session.",

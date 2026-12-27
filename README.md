@@ -38,6 +38,12 @@ Each charge in the history calendar, with its price tranches:
 - **Energy meter** (cumulative kWh) — optional, more accurate than integrating the power.
 - **Odometer** (car mileage) — optional: each charge gets the km driven since
   the previous one, its consumption (kWh/100 km) and its cost per 100 km.
+  Select the total vehicle mileage, not the remaining driving range. Changing
+  or removing the configured odometer sensor clears the distance reference
+  (not the energy, costs or completed history). The next recorded reading
+  establishes a new baseline. Invalid numeric readings are ignored. A sensor
+  change is detectable only after the source identity has first been saved;
+  existing history is not automatically corrected.
 - **Detection** — threshold (200 W by default), start / stop delays, minimum energy.
 - **Price** — fixed or an entity (e.g. €/kWh, c€/kWh, €/MWh). Prices and
   costs use the currency configured in Home Assistant.
