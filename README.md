@@ -35,6 +35,13 @@ Each charge in the history calendar, with its price tranches:
 ## Configuration
 
 - **Power sensor** (W/kW) — required, used to detect charging.
+- **Vehicle connected** (optional binary sensor) — on while the cable is
+  connected, including when charging is paused. When configured, sessions
+  start on connection and finish after the stop delay on disconnection.
+  Unknown/unavailable does not mean disconnected. The power threshold still
+  defines the charging indicator; start delay and minimum energy filtering
+  apply only to power-based detection. All nonzero connected sessions are
+  recorded. Duration includes connection time, pauses and the stop delay.
 - **Energy meter** (cumulative kWh) — optional, more accurate than integrating the power.
 - **Odometer** (car mileage) — optional: each charge gets the km driven since
   the previous one, its consumption (kWh/100 km) and its cost per 100 km.
@@ -68,6 +75,26 @@ session count and current price; with an odometer, the distance, kWh/100 km
 and cost per 100 km of the last session — plus a **charge history calendar**
 with one event per session (energy, cost, duration, distance and consumption,
 price tranches).
+
+The charging-duration sensors count observed seconds above the power threshold,
+including preconditioning when it draws power from the charger, but not pauses.
+They work with either an energy meter or power integration. Historical/manual
+sessions without this measurement report unknown; a restart or unavailable
+power can make the measured duration incomplete (see the sensor attribute).
+Average-price sensors report cost divided by measured energy. The two
+including-active totals are live display figures; the existing totals continue
+to count completed sessions only (manual charge costs are included as before).
+
+With an odometer, four additional sensors show distance-weighted consumption
+and cost per 100 km over the most recent 10 eligible completed sessions and
+over all retained sessions (up to 5,000). Zero-distance sessions contribute
+their energy/cost, so stationary preconditioning is not ignored. Sessions
+with unknown distance are excluded. Estimated energy is excluded from
+consumption; unknown or estimated prices are excluded from cost averages.
+Manually entered paid costs can contribute even when their energy is estimated.
+No distance means an unknown average, not zero. Sensor attributes give the
+sample count, distance and energy or cost used. The averages use retained
+history, independent of resetting the cumulative totals.
 
 ## Events
 

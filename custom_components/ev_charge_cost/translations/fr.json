@@ -8,12 +8,14 @@
           "name": "Nom",
           "power_entity": "Capteur de puissance",
           "energy_entity": "Compteur d'énergie (optionnel)",
-          "odometer_entity": "Compteur kilométrique (optionnel)"
+          "odometer_entity": "Compteur kilométrique (optionnel)",
+          "connected_entity": "Véhicule connecté (facultatif)"
         },
         "data_description": {
           "power_entity": "Capteur en W ou kW utilisé pour détecter la charge.",
           "energy_entity": "Capteur kWh cumulé ; prioritaire sur l'intégration de la puissance.",
-          "odometer_entity": "Capteur de kilométrage de la voiture ; donne la distance parcourue entre deux charges et la consommation aux 100 km."
+          "odometer_entity": "Capteur de kilométrage de la voiture ; donne la distance parcourue entre deux charges et la consommation aux 100 km.",
+          "connected_entity": "Capteur binaire indiquant que le véhicule est branché, même pendant les pauses de recharge."
         }
       },
       "detection": {
@@ -26,9 +28,9 @@
         },
         "data_description": {
           "threshold_w": "La charge est détectée au-dessus de cette puissance.",
-          "start_delay_s": "Durée pendant laquelle la puissance doit rester au-dessus du seuil pour démarrer une session.",
-          "stop_delay_s": "Durée pendant laquelle la puissance doit rester sous le seuil pour terminer une session.",
-          "min_energy_kwh": "Les sessions plus courtes sont ignorées."
+          "start_delay_s": "Délai de démarrage en mode de détection par puissance.",
+          "stop_delay_s": "Délai avant de terminer la session.",
+          "min_energy_kwh": "Énergie minimale en mode de détection par puissance."
         }
       },
       "price": {
@@ -81,16 +83,18 @@
           "threshold_w": "Seuil de démarrage",
           "start_delay_s": "Délai de démarrage",
           "stop_delay_s": "Délai d'arrêt",
-          "min_energy_kwh": "Énergie minimale d'une session"
+          "min_energy_kwh": "Énergie minimale d'une session",
+          "connected_entity": "Véhicule connecté (facultatif)"
         },
         "data_description": {
           "power_entity": "Capteur en W ou kW utilisé pour détecter la charge.",
           "energy_entity": "Capteur kWh cumulé ; prioritaire sur l'intégration de la puissance.",
           "odometer_entity": "Capteur de kilométrage de la voiture ; donne la distance parcourue entre deux charges et la consommation aux 100 km.",
           "threshold_w": "La charge est détectée au-dessus de cette puissance.",
-          "start_delay_s": "Durée pendant laquelle la puissance doit rester au-dessus du seuil pour démarrer une session.",
-          "stop_delay_s": "Durée pendant laquelle la puissance doit rester sous le seuil pour terminer une session.",
-          "min_energy_kwh": "Les sessions plus courtes sont ignorées."
+          "start_delay_s": "Délai de démarrage en mode de détection par puissance.",
+          "stop_delay_s": "Délai avant de terminer la session après la déconnexion ou l'arrêt de la recharge.",
+          "min_energy_kwh": "Énergie minimale en mode de détection par puissance.",
+          "connected_entity": "Capteur binaire indiquant que le véhicule est branché, même pendant les pauses de recharge."
         }
       },
       "manual_charge": {
@@ -158,9 +162,30 @@
     "binary_sensor": {
       "charging": {
         "name": "En charge"
+      },
+      "session_active": {
+        "name": "Session active"
       }
     },
     "sensor": {
+      "session_charging_duration": {
+        "name": "Durée de charge de la session"
+      },
+      "last_session_charging_duration": {
+        "name": "Durée de charge de la dernière session"
+      },
+      "session_average_price": {
+        "name": "Prix moyen de la session"
+      },
+      "last_session_average_price": {
+        "name": "Prix moyen de la dernière session"
+      },
+      "total_energy_including_active": {
+        "name": "Énergie totale avec session en cours"
+      },
+      "total_cost_including_active": {
+        "name": "Coût total avec session en cours"
+      },
       "session_energy": {
         "name": "Énergie de la session"
       },
@@ -187,6 +212,18 @@
       },
       "last_session_cost_per_100km": {
         "name": "Coût aux 100 km de la dernière session"
+      },
+      "average_consumption_recent": {
+        "name": "Consommation moyenne (10 dernières sessions)"
+      },
+      "average_cost_per_100km_recent": {
+        "name": "Coût moyen pour 100 km (10 dernières sessions)"
+      },
+      "average_consumption_total": {
+        "name": "Consommation moyenne (toutes les sessions)"
+      },
+      "average_cost_per_100km_total": {
+        "name": "Coût moyen pour 100 km (toutes les sessions)"
       },
       "total_energy": {
         "name": "Énergie totale"

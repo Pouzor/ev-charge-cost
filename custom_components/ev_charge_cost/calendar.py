@@ -54,7 +54,7 @@ class ChargeHistoryCalendar(EvChargeCostEntity, CalendarEntity):
 
     def _ongoing(self) -> ChargeSession | None:
         machine = self.tracker.machine
-        return machine.session if machine.charging else None
+        return machine.session if machine.session_active else None
 
     def _to_event(self, session: ChargeSession) -> CalendarEvent:
         symbol = currency_symbol(self.tracker.currency)
