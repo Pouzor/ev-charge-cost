@@ -468,6 +468,38 @@ def test_connection_restore_during_a_pause():
     assert not restored.charging
 
 
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("connected", [False, True])
+def test_connected_odometer_refresh_after_unknown_connection(restart, connected):
+    machine = connected_machine()
+    machine.update_odometer(at(0), 3900)
+    machine.update_connected(at(0), True)
+    machine.update_energy(at(60), 101.0)
+    machine.update_connected(at(120), False)
+    machine.check(at(240))
+
+    machine.update_connected(at(600), True)
+    machine.update_energy(at(660), 102.0)
+    assert machine.session.distance_km == 0
+    if restart:
+        snapshot = machine.as_dict()
+        machine = connected_machine()
+        machine.restore(snapshot)
+    else:
+        machine.update_connected(at(700), None)
+
+    machine.update_odometer(at(720), 3950)
+    assert machine.session.distance_km == 0
+    assert machine.update_connected(at(730), connected) == []
+    session = machine.session
+    if not connected:
+        ((event, session),) = machine.check(at(850))
+        assert event is SessionEvent.ENDED
+    assert session.distance_km == (50 if connected else 0)
+    assert session.energy_kwh == 1
+    assert session.cost == 0.25
+
+
 def test_connected_empty_session_discarded_but_small_consumption_kept():
     machine = connected_machine()
     machine.update_connected(at(0), True)

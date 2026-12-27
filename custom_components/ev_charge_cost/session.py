@@ -14,7 +14,7 @@ from typing import Any
 
 
 class State(StrEnum):
-    """Detection state."""
+    """Detection state; CHARGING includes pauses in connection mode."""
 
     IDLE = "idle"
     PENDING_START = "pending_start"
@@ -449,6 +449,9 @@ class SessionMachine:
                 self.state = State.CHARGING
                 return [(SessionEvent.STARTED, self.session)]
             self.state = State.CHARGING
+            if previous is None or self.session.odometer_km is None:
+                # The odometer may have refreshed before the connection recovered.
+                self.update_odometer(now, self._odometer_km)
         elif self.session is not None:
             if self.state is not State.PENDING_STOP or previous is None:
                 # After an unknown period require a fresh, confirmed stop delay.
@@ -526,9 +529,9 @@ class SessionMachine:
     def update_odometer(self, now: datetime, km: float | None) -> None:
         """Feed an odometer reading (km); ``None`` is ignored.
 
-        A reading while power is drawn replaces the one taken at the start:
-        cloud car integrations often refresh the odometer only after plugging
-        in. Not during the stop delay, when the car may already be driving.
+        A reading replaces the one taken at the start while charging or
+        connected: cloud integrations often refresh only after plugging in.
+        Not during the stop delay, when the car may already be driving.
         """
         if km is None:
             return

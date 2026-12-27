@@ -38,7 +38,7 @@ def _current(
     fn: Callable[[ChargeSession], float | None],
 ) -> Callable[[SessionMachine], Any]:
     """Value of the confirmed session in progress, 0 outside a session."""
-    return lambda m: fn(m.session) if m.session_active and m.session else 0
+    return lambda m: fn(session) if (session := m.active_session) else 0
 
 
 def _last(
@@ -115,6 +115,17 @@ def _duration(key: str, value_fn, **kwargs):
     )
 
 
+def _price(key: str, value_fn, **kwargs):
+    return EvChargeCostSensorDescription(
+        key=key,
+        translation_key=key,
+        currency_unit_fn=lambda c: f"{c}/{UnitOfEnergy.KILO_WATT_HOUR}",
+        suggested_display_precision=4,
+        value_fn=value_fn,
+        **kwargs,
+    )
+
+
 SENSORS: tuple[EvChargeCostSensorDescription, ...] = (
     # Drops to 0 between sessions: TOTAL_INCREASING treats that as a reset.
     _energy(
@@ -130,12 +141,9 @@ SENSORS: tuple[EvChargeCostSensorDescription, ...] = (
         _current(_charging_minutes),
         attrs_fn=lambda m: _charging_attrs(m.active_session),
     ),
-    EvChargeCostSensorDescription(
-        key="session_average_price",
-        translation_key="session_average_price",
-        currency_unit_fn=lambda c: f"{c}/{UnitOfEnergy.KILO_WATT_HOUR}",
-        suggested_display_precision=4,
-        value_fn=lambda m: m.active_session.avg_price if m.active_session else None,
+    _price(
+        "session_average_price",
+        lambda m: session.avg_price if (session := m.active_session) else None,
     ),
     _energy("last_session_energy", None, _last(lambda s: s.energy_kwh)),
     _cost("last_session_cost", None, _last(lambda s: s.cost), attrs_fn=_last_attrs),
@@ -145,13 +153,7 @@ SENSORS: tuple[EvChargeCostSensorDescription, ...] = (
         _last(_charging_minutes),
         attrs_fn=lambda m: _charging_attrs(m.last_session),
     ),
-    EvChargeCostSensorDescription(
-        key="last_session_average_price",
-        translation_key="last_session_average_price",
-        currency_unit_fn=lambda c: f"{c}/{UnitOfEnergy.KILO_WATT_HOUR}",
-        suggested_display_precision=4,
-        value_fn=_last(lambda s: s.avg_price),
-    ),
+    _price("last_session_average_price", _last(lambda s: s.avg_price)),
     # Live figures can drop if a power-detected session is discarded.
     # Do not publish them as cumulative long-term statistics.
     _energy(
@@ -182,13 +184,8 @@ SENSORS: tuple[EvChargeCostSensorDescription, ...] = (
         state_class=SensorStateClass.TOTAL_INCREASING,
         value_fn=lambda m: m.totals.count,
     ),
-    EvChargeCostSensorDescription(
-        key="current_price",
-        translation_key="current_price",
-        currency_unit_fn=lambda c: f"{c}/{UnitOfEnergy.KILO_WATT_HOUR}",
-        suggested_display_precision=4,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda m: m.price,
+    _price(
+        "current_price", lambda m: m.price, entity_category=EntityCategory.DIAGNOSTIC
     ),
 )
 
